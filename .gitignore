@@ -1,0 +1,6 @@
+# Node / editor cruft — this repo is a single Workflow script, no build artifacts
+node_modules/
+*.log
+.DS_Store
+.idea/
+.vscode/
