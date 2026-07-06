@@ -1,3 +1,18 @@
+// stacked-search-loom — clustered, citation-verified web-research loom for Claude Code
+// Copyright (C) 2026 Luke O'Mahoney
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU Affero General Public License as published by the Free
+// Software Foundation, either version 3 of the License, or (at your option) any
+// later version. It is distributed WITHOUT ANY WARRANTY; without even the implied
+// warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+// AGPL for the full terms: <https://www.gnu.org/licenses/>.
+//
+// Dual-licensed: a COMMERCIAL license is available for organizations that cannot
+// comply with the AGPL — contact lukeomahoney@gmail.com. See LICENSING.md.
+// ─────────────────────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────────
 // stacked-search-loom  v3 (S1008398) — HARDENED REFACTOR
 //

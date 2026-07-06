@@ -211,7 +211,12 @@ The loom returns an object carrying, among other fields:
 
 ## License
 
-[MIT](./LICENSE) — use it, fork it, adapt it.
+**`stacked-search-loom` is dual-licensed** — see [LICENSING.md](./LICENSING.md):
+
+- **Open source — [AGPL-3.0-or-later](./LICENSE).** Free to use, study, modify, and share. Note the network clause: if you run a *modified* version as a hosted/network service, you must offer its complete source to that service's users.
+- **Commercial.** For proprietary/closed-source or SaaS use that can't accept copyleft, a commercial license is available — contact **`lukeomahoney@gmail.com`**.
+
+Copyright © 2026 Luke O'Mahoney.
 
 ---
 
