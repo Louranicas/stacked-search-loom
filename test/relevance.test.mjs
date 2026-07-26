@@ -9,7 +9,7 @@
  * Run: node test/relevance.test.mjs
  */
 import assert from 'node:assert/strict'
-import { admitClaims, runNegativeControl, FIXTURE_JUDGES, REJECTED_BY, DEFAULT_REQUIRED_VOTES, RELEVANCE_ATTRIBUTIONS } from '../lib/relevance.mjs'
+import { admitClaims, runNegativeControl, FIXTURE_JUDGES, REJECTED_BY, DEFAULT_REQUIRED_VOTES, RELEVANCE_ATTRIBUTIONS, explainAdmission } from '../lib/relevance.mjs'
 import { auditNegativeControl, NEGATIVE_CONTROL_SCHEMA, RELEVANCE_JUDGES, EXISTENCE_CHECKERS } from '../lib/schemas.mjs'
 import { validate } from '../lib/validate.mjs'
 
@@ -391,6 +391,62 @@ test('G08 every audit-satisfying control also validates against the schema', () 
   }
 })
 
+
+
+// --- explainAdmission: the API must localise its own failures (cmd3 spent 4 attempts) -----------
+const EX = (over = {}) => ({ claim: { claim: 'zellij supports paneid actions', fact_ids: [ID_A] }, resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport), ...over })
+
+test('X01 explainAdmission reports a healthy claim as admitted with no gate', () => {
+  const r = explainAdmission(EX())
+  assert.equal(r.admitted, true)
+  assert.equal(r.gate, null)
+})
+test('X02 explainAdmission names the RESOLVER for an unresolvable id', () => {
+  const r = explainAdmission(EX({ claim: { claim: 'c', fact_ids: ['0123456789abcdef'] } }))
+  assert.equal(r.admitted, false)
+  assert.equal(r.gate, 'resolver')
+  assert.match(r.reason, /resolve/)
+})
+test('X03 explainAdmission names the FULL-SCHEMA failure and the missing FIELD (cmd3 likely cause)', () => {
+  const r = explainAdmission(EX({ resolve: () => ({ resolved: [{ fact_id: ID_A, text: 't' }], unresolved: [] }) }))
+  assert.equal(r.admitted, false)
+  assert.match(r.reason, /FACT_SCHEMA/)
+  assert.match(r.reason, /source_url|content_sha256|trust_tier|excerpt/, 'must name the missing field, not just "invalid"')
+})
+test('X04 explainAdmission names the CONFIGURATION gate for an undersized default panel', () => {
+  const r = explainAdmission(EX({ judges: [FIXTURE_JUDGES.alwaysSupport] }))
+  assert.equal(r.gate, 'configuration')
+  assert.match(r.reason, /panel|exceeds/)
+})
+test('X05 explainAdmission admits a single-judge panel when the threshold is EXPLICIT', () => {
+  assert.equal(explainAdmission(EX({ judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })).admitted, true)
+})
+test('X06 explainAdmission names the RELEVANCE gate when judges refuse on the merits', () => {
+  const r = explainAdmission(EX({ judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) }))
+  assert.equal(r.admitted, false)
+  assert.ok(['adversary', 'consensus'].includes(r.gate), `attributed to ${r.gate}`)
+})
+test('X07 explainAdmission returns an ordered check trail, not just a verdict', () => {
+  const r = explainAdmission(EX())
+  assert.ok(Array.isArray(r.checks) && r.checks.length >= 5)
+  assert.ok(r.checks.every((c) => typeof c.step === 'string' && typeof c.ok === 'boolean' && typeof c.detail === 'string'))
+})
+test('X08 explainAdmission survives a THROWING resolver and names it', () => {
+  const r = explainAdmission(EX({ resolve: () => { throw new Error('db down') } }))
+  assert.equal(r.admitted, false)
+  assert.match(r.reason, /db down/)
+})
+test('X09 explainAdmission AGREES with admitClaims on every scenario (cannot drift)', () => {
+  // The diagnosis reports on the ACTUAL decision rather than re-deriving one; if it could disagree it
+  // would be a seventh seam in a repo that has already paid for six.
+  const cases = [EX(), EX({ judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) }), EX({ claim: { claim: 'c', fact_ids: ['0123456789abcdef'] } })]
+  for (const c of cases) {
+    const x = explainAdmission(c)
+    let real
+    try { real = admitClaims({ claims: [c.claim], resolve: c.resolve, judges: c.judges, ...(c.requiredVotes !== undefined ? { requiredVotes: c.requiredVotes } : {}) }).admitted.length === 1 } catch { real = false }
+    assert.equal(x.admitted, real, `explain says ${x.admitted}, admitClaims says ${real}`)
+  }
+})
 
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
