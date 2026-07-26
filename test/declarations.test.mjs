@@ -40,11 +40,28 @@ const failures = []
 const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const REPO = join(HERE, '..')
-const AUDIT = join(HERE, 'audit-verifypoints.sh')
-const DECLARE = join(HERE, 'declare-verifypoint.sh')
-const AUDIT_SRC = readFileSync(AUDIT, 'utf8')
-const DECLARE_SRC = readFileSync(DECLARE, 'utf8')
+/**
+ * The repo these scripts must run against.
+ *
+ * THE GATE EXTRACTS A COMMIT WITH `git archive`, so the extraction has NO `.git`. Both scripts under
+ * test resolve their root with `git rev-parse --show-toplevel`, and this suite computes HEAD the same
+ * way — so under the gate every git call failed, the top-level HEAD lookup THREW at module load, the
+ * suite printed nothing, and the gate counted COUNT-UNREPORTED as a failure. Correctly: a suite that
+ * will not state its count cannot be gated.
+ *
+ * `SSL2_REPO` is the mechanism gate-from-sha.sh already exports for this, and no suite had needed it
+ * until now. Using it is also semantically right here: `audit-verifypoints.sh` compares declarations
+ * against the LIVE gate and the LIVE declaration bus, so the real repo is the correct subject — the
+ * extraction is a snapshot of the standard, not the place the audit runs.
+ */
+const REPO = process.env.SSL2_REPO && process.env.SSL2_REPO !== '' ? process.env.SSL2_REPO : join(HERE, '..')
+// Scripts are taken from the REPO (which may be the extraction) but EXECUTED with cwd = REPO, so their
+// own `git rev-parse --show-toplevel` resolves. Sources are read from HERE so the assertions describe
+// the copy in the commit under test.
+const AUDIT = join(REPO, 'test', 'audit-verifypoints.sh')
+const DECLARE = join(REPO, 'test', 'declare-verifypoint.sh')
+const AUDIT_SRC = readFileSync(join(HERE, 'audit-verifypoints.sh'), 'utf8')
+const DECLARE_SRC = readFileSync(join(HERE, 'declare-verifypoint.sh'), 'utf8')
 const scratch = () => mkdtempSync(join(tmpdir(), 'ssl2-decl-'))
 
 const sh = (script, args, env = {}) => {
@@ -54,7 +71,17 @@ const sh = (script, args, env = {}) => {
     return { rc: typeof e.status === 'number' ? e.status : -1, out: `${e.stdout ?? ''}${e.stderr ?? ''}` }
   }
 }
-const HEAD = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim()
+/**
+ * HEAD, or '' when no git repo is reachable. Returned rather than thrown so the suite still REPORTS —
+ * a crash at module load yields no count, and the gate is right to treat a countless suite as failed.
+ * The git-dependent tests below assert the unavailability explicitly instead of quietly passing.
+ */
+const HEAD = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  } catch { return '' }
+})()
+const gitAvailable = HEAD !== ''
 /** Build a KV fixture file: rows are `key\tvalue`. */
 function fixture(rows) {
   const d = scratch()
@@ -312,6 +339,13 @@ test('D15 both scripts are syntactically valid bash', () => {
     assert.doesNotThrow(() => execFileSync('bash', ['-n', s], { stdio: ['ignore', 'pipe', 'pipe'] }), s)
   }
 })
+test('D15b the suite is running against a resolvable git repo', () => {
+  // If this fails under the gate, SSL2_REPO was not exported and every git-dependent test below is
+  // measuring nothing. Asserted OUT LOUD rather than skipped, because a silent skip in a conformance
+  // suite is indistinguishable from a pass.
+  assert.equal(gitAvailable, true,
+    `no git repo reachable from ${REPO} — set SSL2_REPO (gate-from-sha.sh exports it)`)
+})
 test('D16 both scripts are executable', () => {
   for (const s of [AUDIT, DECLARE]) {
     assert.match(readFileSync(s, 'utf8'), /^#!\/usr\/bin\/env bash/)
@@ -330,10 +364,17 @@ test('E01 the real session has at least one CURRENT declaration', () => {
   }
   assert.match(r.out, /current=[1-9]/, 'no CURRENT declaration exists for the live session')
 })
-test('E02 HEAD itself is declared and CURRENT', () => {
+test('E02 IF HEAD is declared, it is CURRENT — never SCOPED or DIRTY', () => {
+  // My first version required HEAD to BE declared, which created a circular dependency I had just
+  // built: the gate runs this suite, the suite demanded HEAD be declared, and declaring requires the
+  // gate to pass. A test that makes its own gate unpassable is not a stronger check, it is a deadlock.
+  // The real defect it should catch is a declaration for HEAD that is stale or tree-issued — so the
+  // assertion is conditional on the declaration existing, and says nothing about whether it should.
   const r = sh(AUDIT, ['S1010921-ssl2'])
   if (/NO DECLARATIONS FOUND/.test(r.out)) return
-  assert.match(r.out, new RegExp(`${HEAD}\\s+CURRENT`), `HEAD ${HEAD} is not declared CURRENT`)
+  const row = r.out.split('\n').find((l) => l.trimStart().startsWith(HEAD))
+  if (!row) return // undeclared is a workflow state, enforced by CMD1's rule, not by this suite
+  assert.match(row, /CURRENT/, `HEAD ${HEAD} is declared but not CURRENT: ${row.trim()}`)
 })
 test('E03 no live declaration is DIRTY', () => {
   const r = sh(AUDIT, ['S1010921-ssl2'])
