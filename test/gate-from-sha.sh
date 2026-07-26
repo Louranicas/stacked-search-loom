@@ -80,8 +80,29 @@ echo "--------------------------------------------------------------------------
 # Floor is 50 and the environment may only RAISE it (R8.5) — the same clamp as the justfile, so the
 # two front doors cannot disagree about the standard they share.
 FLOOR=50
+CEILING=100000   # a per-module count above this is not a standard, it is a typo or an attack
 RAW="${SSL2_TEST_MIN:-$FLOOR}"
-case "$RAW" in (*[!0-9]*|'') RAW="$FLOOR" ;; esac
+# T50-huge-decimal-overflow (Zen dry-round). The digits-only `case` admitted values far beyond shell
+# integer range, and `[ "$sn" -lt "$RAW" ]` then behaved unpredictably instead of failing — so
+# SSL2_TEST_MIN=99999999999999999999 printed a colossal floor AND EXITED 0 while every module was
+# below it. An unrepresentable threshold silently disabled the check it was supposed to tighten.
+# Leading zeros ("050") were also passed through verbatim into arithmetic context.
+#
+# Now: strip a leading +, reject anything that is not a bounded plain decimal, and normalise leading
+# zeros. Out-of-range values fall back to the FLOOR rather than being honoured, because a threshold we
+# cannot evaluate must never become a threshold we do not enforce.
+RAW="${RAW#+}"
+case "$RAW" in
+  ''|*[!0-9]*)
+    echo "  NOTE: SSL2_TEST_MIN='${SSL2_TEST_MIN:-}' is not a plain decimal; using floor $FLOOR."
+    RAW="$FLOOR" ;;
+esac
+RAW=$((10#$RAW))   # normalises 050 -> 50; safe now that RAW is digits-only
+if [ "$RAW" -gt "$CEILING" ]; then
+  echo "  NOTE: SSL2_TEST_MIN=$RAW exceeds the sane ceiling $CEILING — unrepresentable thresholds"
+  echo "        silently disable the check they claim to tighten. Using floor $FLOOR."
+  RAW="$FLOOR"
+fi
 if [ "$RAW" -lt "$FLOOR" ]; then
   echo "  NOTE: SSL2_TEST_MIN=$RAW is below the binding floor $FLOOR; CLAMPED UP (R8.5)."
   MIN="$FLOOR"
