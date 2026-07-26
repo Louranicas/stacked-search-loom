@@ -12,7 +12,7 @@ which is the staleness class this whole sprint has been chasing.
 | module | covering suite | tests | notes |
 |---|---|---|---|
 | `lib/facts.mjs` | `test/facts.test.mjs` | 135 | runner-owned ledger, F4 content-binding root, forgery gate |
-| `lib/receipt.mjs` | `test/receipt.test.mjs` | 118 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST |
+| `lib/receipt.mjs` | `test/receipt.test.mjs` | 123 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST |
 | `lib/schemas.mjs` | `test/schemas.test.mjs` | 114 | stage contracts + AC-7 negative-control contract; shared with `validate.mjs` |
 | `lib/validate.mjs` | `test/schemas.test.mjs` | *(same 114)* | **No 1:1 suite by design.** Groups A + A15b–e test the validator directly; it exists only to enforce the schemas, so contract and enforcer are tested together against one payload corpus. Splitting would duplicate every fixture. |
 | `lib/stack.mjs` | `test/stack.test.mjs` | 160 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
