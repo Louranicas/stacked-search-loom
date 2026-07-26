@@ -67,18 +67,29 @@ test('A02 the run directory contains exactly the expected artifacts', () => {
   // supplied and absent when it was not — so the set is conditional and the assertion says which.
   // Asserting a deep-equal SET (rather than "contains") is deliberate: an unexpected extra file in a run
   // directory is exactly what readRunDir/canStack would later have to interpret.
+  // The sidecar is written for EVERY run, including one with no ledgerUrl (recorded as "skipped").
+  // My first version of this assertion expected it to be conditional, and the test correctly failed:
+  // a conditional sidecar makes its ABSENCE ambiguous — a reader cannot distinguish "never attempted"
+  // from "attempted and the sidecar write failed". Always writing it, skipped included, is what makes
+  // the ledger state unambiguous for every run. Same reasoning as absent-is-not-none for void.jsonl.
   const files = readdirSync(base.dir).sort()
-  assert.deepEqual(files, ['facts.jsonl', 'judge-requests.json', 'receipt.json', 'void.jsonl'],
-    'with no ledgerUrl there must be NO ledger sidecar — absent is not the same as unreachable')
+  assert.deepEqual(files, ['facts.jsonl', 'judge-requests.json', 'ledger-result.json', 'receipt.json', 'void.jsonl'])
 })
 
-await atest('A02b with a ledgerUrl the run directory ALSO carries the ledger sidecar', async () => {
+await atest('A02b the sidecar records the ledger result VERBATIM when a url was supplied', async () => {
   const r = await runMission(mission({ runId: 'A02b', ledgerUrl: 'http://127.0.0.1:1/runs' }))
   assert.deepEqual(readdirSync(r.dir).sort(),
     ['facts.jsonl', 'judge-requests.json', 'ledger-result.json', 'receipt.json', 'void.jsonl'])
   const rec = JSON.parse(readFileSync(join(r.dir, 'ledger-result.json'), 'utf8'))
   assert.equal(rec.ledger, r.ledger, 'the sidecar must record the ledger result VERBATIM')
   assert.match(rec.ledger, /unreachable/)
+})
+
+await atest('A02d with NO ledgerUrl the sidecar still exists and records "skipped"', async () => {
+  // Absence would be ambiguous; an explicit "skipped" is not.
+  const rec = JSON.parse(readFileSync(join(base.dir, 'ledger-result.json'), 'utf8'))
+  assert.equal(rec.ledger, 'skipped')
+  assert.equal(rec.url, null)
 })
 
 await atest('A02c the ledger sidecar cannot affect the outcome or the core hash', async () => {
