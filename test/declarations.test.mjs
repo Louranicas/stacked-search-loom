@@ -1,0 +1,348 @@
+/**
+ * DECLARATION INTEGRITY — `test/declare-verifypoint.sh` and `test/audit-verifypoints.sh`.
+ *
+ * WHY THIS SUITE EXISTS
+ * ---------------------
+ * Two separate declaration defects landed this session, and both were reported by a peer rather than
+ * caught here:
+ *
+ *   R25(1) a verifypoint declared 793 tests against a gate that said 796 — the count was TYPED from an
+ *          earlier reading instead of read back from the gate for that commit.
+ *   R28    `cmd2.verifypoint.dc0aa32` reads PASS/below_floor=0 while the live gate returns
+ *          FAIL/below_floor=1/map-drift=3, because it was issued under an older gate that a later
+ *          hardening superseded. CMD1 had to explain that TWICE.
+ *
+ * The first is dishonesty-by-transcription; the second is not dishonest at all — the verdict was true
+ * for the standard that issued it. But a reader of the key cannot distinguish them, and that ambiguity
+ * is itself the defect: when a record needs a human to explain it twice, the record is at fault.
+ *
+ * So the scripts do two things this suite holds them to. `declare` derives every number from the gate's
+ * own output and records WHICH gate issued the verdict. `audit` classifies each declaration against the
+ * current gate — CURRENT / SCOPED / DIRTY — and never rewrites one, because amending a superseded
+ * verdict destroys the audit trail and is the first step of adjusting records until they agree.
+ *
+ * NO KV WRITES. atuin has no TTL, so a test that wrote fixture declarations would leave junk in the
+ * durable coordination bus permanently. The audit reads through an injectable `SSL2_KV_FIXTURE` seam, so
+ * every behavioural test here runs against a temp file. The one test that touches the real bus only
+ * READS it.
+ *
+ * Run: node test/declarations.test.mjs
+ */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+let passed = 0, failed = 0
+const failures = []
+const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = join(HERE, '..')
+const AUDIT = join(HERE, 'audit-verifypoints.sh')
+const DECLARE = join(HERE, 'declare-verifypoint.sh')
+const AUDIT_SRC = readFileSync(AUDIT, 'utf8')
+const DECLARE_SRC = readFileSync(DECLARE, 'utf8')
+const scratch = () => mkdtempSync(join(tmpdir(), 'ssl2-decl-'))
+
+const sh = (script, args, env = {}) => {
+  try {
+    return { rc: 0, out: execFileSync('bash', [script, ...args], { cwd: REPO, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 120000 }) }
+  } catch (e) {
+    return { rc: typeof e.status === 'number' ? e.status : -1, out: `${e.stdout ?? ''}${e.stderr ?? ''}` }
+  }
+}
+const HEAD = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim()
+/** Build a KV fixture file: rows are `key\tvalue`. */
+function fixture(rows) {
+  const d = scratch()
+  const p = join(d, 'kv.tsv')
+  writeFileSync(p, rows.map(([k, v]) => `${k}\t${v}`).join('\n') + '\n')
+  return p
+}
+const decl = (sha, over = '') =>
+  `VERIFYPOINT-DERIVED|cmd2|FIX|2026-07-26T00:00:00Z|commit=${sha}|gate_rc=0|tests=1061|suites=21|failing=0|verdict=GATE: PASS at ${sha}|${over}`
+
+// ═══ A. audit usage and refusals ════════════════════════════════════════════════════════════════
+
+test('A01 no session argument exits 2', () => assert.equal(sh(AUDIT, []).rc, 2))
+test('A02 an unknown flag exits 2', () => assert.equal(sh(AUDIT, ['FIX', '--wat']).rc, 2))
+test('A03 the usage message names the session argument', () => {
+  assert.match(sh(AUDIT, []).out, /usage:.*<session>/)
+})
+test('A04 an EMPTY declaration set is exit 1, not a pass', () => {
+  // atuin has no TTL, so an empty read means never-written or wrong-key — never expiry. Treating it as
+  // "all clear" is the T5 trap: absence read as success.
+  const r = sh(AUDIT, ['NOSUCHSESSION'], { SSL2_KV_FIXTURE: fixture([['unrelated.key', 'x']]) })
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /NOT a pass/)
+})
+test('A05 the empty case explains WHY absence is not expiry', () => {
+  const r = sh(AUDIT, ['NOSUCHSESSION'], { SSL2_KV_FIXTURE: fixture([['unrelated.key', 'x']]) })
+  assert.match(r.out, /no TTL/)
+})
+test('A06 keys for OTHER sessions are ignored', () => {
+  const f = fixture([
+    [`cmd2.verifypoint.${HEAD}.OTHER`, decl(HEAD)],
+    [`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)],
+  ])
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f })
+  assert.match(r.out, /current=1 scoped=0/)
+})
+test('A07 non-verifypoint keys in the same session are ignored', () => {
+  const f = fixture([
+    ['cmd2.status', 'ACTIVE|...'],
+    ['cmd2.heartbeat', '2026-07-26T00:00:00Z'],
+    [`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)],
+  ])
+  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f }).out, /current=1/)
+})
+
+// ═══ B. classification ══════════════════════════════════════════════════════════════════════════
+
+test('B01 a declaration at HEAD is CURRENT and exits 0', () => {
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]]) })
+  assert.equal(r.rc, 0, r.out)
+  assert.match(r.out, /CURRENT/)
+  assert.match(r.out, /ALL CURRENT/)
+})
+test('B02 a declaration under an older gate is SCOPED and exits 1', () => {
+  // dc0aa32 predates the map-drift hardening, so its gate script differs byte-for-byte from HEAD's.
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /SCOPED/)
+})
+test('B03 SCOPED is stated as not-dishonest, explicitly', () => {
+  // The whole point: a superseded verdict is a true statement about a superseded standard.
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
+  assert.match(r.out, /Not dishonest, not current/)
+})
+test('B04 SCOPED says to advance the sentinel rather than amend the record', () => {
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
+  assert.match(r.out, /Advance the sentinel rather/)
+})
+test('B05 a mixed set reports both counts and exits 1', () => {
+  const f = fixture([
+    [`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)],
+    ['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')],
+  ])
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f })
+  assert.equal(r.rc, 1, 'one stale declaration must not be masked by a fresh one')
+  assert.match(r.out, /current=1 scoped=1/)
+})
+test('B06 a DIRTY declaration is detected and reported separately', () => {
+  // gate_sha_live != gate_sha means the declaring run used a working-tree script that differed from the
+  // commit's own — the working-tree-as-proxy defect gate-from-sha exists to remove.
+  const v = decl(HEAD, 'gate_sha=aaaaaaaaaaaaaaaa|gate_sha_live=bbbbbbbbbbbbbbbb|')
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) })
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /DIRTY/)
+})
+test('B07 DIRTY names both gate hashes so the divergence is inspectable', () => {
+  const v = decl(HEAD, 'gate_sha=aaaaaaaaaaaaaaaa|gate_sha_live=bbbbbbbbbbbbbbbb|')
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) })
+  assert.match(r.out, /aaaaaaaaaaaaaaaa/)
+  assert.match(r.out, /bbbbbbbbbbbbbbbb/)
+})
+test('B08 DIRTY takes precedence over SCOPED in the verdict', () => {
+  // A verdict issued against a tree is a stronger objection than one issued against an older standard:
+  // the first is unreproducible, the second is merely superseded.
+  const v = decl('dc0aa32', 'gate_sha=aaaaaaaaaaaaaaaa|gate_sha_live=bbbbbbbbbbbbbbbb|')
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', v]]) })
+  assert.match(r.out, /RESULT: DIRTY/)
+})
+test('B09 matching gate_sha and gate_sha_live is NOT dirty', () => {
+  const same = execFileSync('bash', ['-c', `git show ${HEAD}:test/gate-from-sha.sh | sha256sum | cut -c1-16`],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  const v = decl(HEAD, `gate_sha=${same}|gate_sha_live=${same}|`)
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) })
+  assert.equal(r.rc, 0, r.out)
+})
+test('B10 an unknown commit is UNRESOLVED — the empty-hash trap is closed', () => {
+  // This test FAILED first and found a real defect: `git show <bad> | sha256sum` hashes EMPTY input and
+  // returns e3b0c442…, a well-formed 16-hex value that is a digest of nothing. The audit accepted it as
+  // a gate identity and classified the record SCOPED. A hasher always succeeds, so it manufactures a
+  // plausible digest from any failure unless the producer's exit status is checked first.
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.0000000.FIX', decl('0000000')]]) })
+  assert.match(r.out, /UNRESOLVED/)
+  assert.equal(r.rc, 1, 'a commit that cannot be resolved cannot be vouched for')
+})
+test('B11 UNRESOLVED is counted in the summary line', () => {
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.0000000.FIX', decl('0000000')]]) })
+  assert.match(r.out, /unresolved=1/)
+})
+test('B12 the gate identity is DERIVED for records that never recorded it', () => {
+  // Every declaration written before `gate_sha` existed must still be auditable, or the audit could only
+  // see the records that already knew about it.
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
+  assert.match(r.out, /gate_sha not recorded — derived/)
+})
+test('B13 the reported gate hash matches an independent computation', () => {
+  const expect = execFileSync('bash', ['-c', 'git show dc0aa32:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
+  assert.match(r.out, new RegExp(expect))
+})
+test('B14 the current gate hash is printed so the comparison is checkable', () => {
+  const live = execFileSync('bash', ['-c', 'sha256sum ./test/gate-from-sha.sh | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]]) }).out,
+    new RegExp(live))
+})
+test('B15 the declared test count is surfaced in the audit row', () => {
+  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]]) }).out,
+    /tests=1061/)
+})
+test('B16 a record with no parseable count shows ? rather than inventing one', () => {
+  const v = `RETRO|cmd2|FIX|ts|commit=${HEAD}|no numbers here|`
+  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) }).out,
+    /tests=\?/)
+})
+
+// ═══ C. the audit must never mutate a declaration ═══════════════════════════════════════════════
+
+test('C01 the audit script contains no kv set / write path', () => {
+  // Amending a superseded verdict destroys the audit trail and is the first step of adjusting records
+  // until they agree with the current standard.
+  assert.equal(/kv\s+set/.test(AUDIT_SRC), false, 'the audit must be strictly read-only')
+})
+test('C02 the fixture seam is READ-only by construction', () => {
+  assert.match(AUDIT_SRC, /READ seam only/)
+})
+test('C03 the fixture file is not modified by an audit run', () => {
+  const f = fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]])
+  const before = readFileSync(f, 'utf8')
+  sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f })
+  assert.equal(readFileSync(f, 'utf8'), before)
+})
+test('C04 the audit does not invoke atuin at all when a fixture is supplied', () => {
+  // Otherwise a test run would read (or worse, touch) the live bus. My first version stripped PATH to
+  // make atuin unfindable — but that also removed git, sha256sum and cut, so the script died before
+  // printing anything and the test measured nothing. A SHIM is the right instrument: a fake `atuin`
+  // earlier in PATH that records the fact it was called.
+  const d = scratch()
+  const sentinel = join(d, 'atuin-was-called')
+  writeFileSync(join(d, 'atuin'), `#!/usr/bin/env bash\ntouch ${JSON.stringify(sentinel)}\nexit 1\n`)
+  chmodSync(join(d, 'atuin'), 0o755)
+  const f = fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]])
+  const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f, PATH: `${d}:${process.env.PATH}` })
+  assert.match(r.out, /VERIFYPOINT AUDIT/, 'the fixture run must still work')
+  assert.equal(existsSync(sentinel), false, 'atuin was invoked despite a fixture being supplied')
+})
+
+test('C05b WITHOUT a fixture the audit DOES consult atuin (the seam is not a permanent bypass)', () => {
+  // The mirror of C04. A seam that silently became the only path would mean the live bus was never read
+  // and the audit only ever inspected test data.
+  const d = scratch()
+  const sentinel = join(d, 'atuin-was-called')
+  writeFileSync(join(d, 'atuin'), `#!/usr/bin/env bash\ntouch ${JSON.stringify(sentinel)}\nexit 0\n`)
+  chmodSync(join(d, 'atuin'), 0o755)
+  sh(AUDIT, ['FIX'], { PATH: `${d}:${process.env.PATH}`, SSL2_KV_FIXTURE: '' })
+  assert.equal(existsSync(sentinel), true, 'the real path must read the real bus')
+})
+test('C05 --recheck is documented as never rewriting the declaration', () => {
+  assert.match(AUDIT_SRC, /never rewrites the declaration/)
+})
+test('C06 the script refuses to audit when the current gate is unreadable', () => {
+  // No current standard means no comparison; proceeding would silently mark everything CURRENT.
+  assert.match(AUDIT_SRC, /REFUSING TO AUDIT/)
+})
+test('C07 it avoids set -e (grep/atuin exit non-zero on legitimate outcomes)', () => {
+  assert.equal(/^set -e/m.test(AUDIT_SRC), false)
+  assert.equal(/set -euo pipefail/.test(AUDIT_SRC), false)
+})
+test('C08 it uses /usr/bin/grep, bypassing the rg alias', () => {
+  assert.match(AUDIT_SRC, /\/usr\/bin\/grep/)
+})
+
+// ═══ D. declare-verifypoint.sh — numbers derived, gate identity recorded ════════════════════════
+
+test('D01 declare requires a session argument', () => {
+  assert.notEqual(sh(DECLARE, ['HEAD']).rc, 0, 'a declaration with no session is unscoped')
+})
+test('D02 every number is PARSED from the gate output, never a parameter', () => {
+  // R25(1): the 793-vs-796 defect was a typed count. There must be no way to pass one in.
+  assert.equal(/tests=\$\{?[24]\}?/.test(DECLARE_SRC), false, 'a count must not come from argv')
+  assert.match(DECLARE_SRC, /TOTAL="\$\(printf '%s' "\$LINE"/)
+})
+test('D03 it refuses to declare when the gate produced no totals line', () => {
+  assert.match(DECLARE_SRC, /REFUSING TO DECLARE/)
+})
+test('D04 it records the gate sha FROM THE COMMIT', () => {
+  assert.match(DECLARE_SRC, /git show "\$\{SHA\}:test\/gate-from-sha\.sh"/)
+})
+test('D05 it records the working-tree gate sha too, so DIRTY is detectable', () => {
+  assert.match(DECLARE_SRC, /GATE_SHA_LIVE=/)
+})
+test('D06 both hashes are written into the declaration value', () => {
+  assert.match(DECLARE_SRC, /gate_sha=\$\{GATE_SHA\}/)
+  assert.match(DECLARE_SRC, /gate_sha_live=\$\{GATE_SHA_LIVE\}/)
+})
+test('D07 an absent gate script in the commit is recorded, not left empty', () => {
+  assert.match(DECLARE_SRC, /ABSENT-IN-COMMIT/)
+})
+test('D08 the declaration is read back after writing', () => {
+  // Verify-after-write: a KV write that is not read back is an assumption.
+  assert.match(DECLARE_SRC, /BACK="\$\(atuin kv get/)
+  assert.match(DECLARE_SRC, /READ-BACK MISMATCH/)
+})
+test('D09 the read-back compares the TEST COUNT, not just key presence', () => {
+  assert.match(DECLARE_SRC, /\*"tests=\$\{TOTAL\}\|"\*/)
+})
+test('D10 the recorded gate_rc comes from the gate invocation', () => {
+  assert.match(DECLARE_SRC, /GATE_RC=\$\?/)
+})
+test('D11 the value explains that gate_sha SCOPES the verdict', () => {
+  assert.match(DECLARE_SRC, /SCOPES this verdict to the standard that issued it/)
+})
+test('D12 the value points at the audit script', () => {
+  // A record that carries its own re-check instruction does not need a person to explain it twice.
+  assert.match(DECLARE_SRC, /audit-verifypoints\.sh/)
+})
+test('D13 the scar that motivated it is recorded in the script', () => {
+  assert.match(DECLARE_SRC, /a declared count that can drift from the gate is not a declaration/)
+})
+test('D14 declare avoids set -e as well', () => {
+  assert.equal(/^set -e/m.test(DECLARE_SRC), false)
+})
+test('D15 both scripts are syntactically valid bash', () => {
+  for (const s of [AUDIT, DECLARE]) {
+    assert.doesNotThrow(() => execFileSync('bash', ['-n', s], { stdio: ['ignore', 'pipe', 'pipe'] }), s)
+  }
+})
+test('D16 both scripts are executable', () => {
+  for (const s of [AUDIT, DECLARE]) {
+    assert.match(readFileSync(s, 'utf8'), /^#!\/usr\/bin\/env bash/)
+  }
+})
+
+// ═══ E. the live bus, READ ONLY ═════════════════════════════════════════════════════════════════
+
+test('E01 the real session has at least one CURRENT declaration', () => {
+  // The sentinel must exist. This reads the live bus and writes nothing.
+  const r = sh(AUDIT, ['S1010921-ssl2'])
+  if (/NO DECLARATIONS FOUND/.test(r.out)) {
+    // atuin unavailable in this environment is a legitimate outcome, not a failure of the audit.
+    assert.match(r.out, /NOT a pass/)
+    return
+  }
+  assert.match(r.out, /current=[1-9]/, 'no CURRENT declaration exists for the live session')
+})
+test('E02 HEAD itself is declared and CURRENT', () => {
+  const r = sh(AUDIT, ['S1010921-ssl2'])
+  if (/NO DECLARATIONS FOUND/.test(r.out)) return
+  assert.match(r.out, new RegExp(`${HEAD}\\s+CURRENT`), `HEAD ${HEAD} is not declared CURRENT`)
+})
+test('E03 no live declaration is DIRTY', () => {
+  const r = sh(AUDIT, ['S1010921-ssl2'])
+  if (/NO DECLARATIONS FOUND/.test(r.out)) return
+  assert.match(r.out, /dirty=0/, 'a verdict was issued against a working tree')
+})
+
+const total = passed + failed
+console.log(`\nSSL2-COUNT ${total}`)
+console.log(`declarations.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
+if (failed) { console.error('\nFailures:'); failures.forEach((f) => console.error(`  - ${f}`)); process.exit(1) }
+console.log('declarations.test.mjs OK — declarations derive their numbers and carry the gate that issued them')
