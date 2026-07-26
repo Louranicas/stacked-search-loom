@@ -533,17 +533,42 @@ test('a duplicate id with identical content is collapsed and the collapse is rec
   assert.match(r.notes[0], /collapsed/)
 })
 
-test('a duplicate id rebound to different content is voided as contradicted', () => {
+test('a duplicate id rebound to different content is voided (address check now runs by default)', () => {
+  // With verifyAddress defaulting ON (R8.3) the rebound fact is caught as unaddressed BEFORE the
+  // duplicate-id comparison can classify it as contradicted. Either reason is a correct refusal;
+  // what must hold is that the bad fact does NOT survive and a void entry names it.
   const r = inheritFacts([F1, { ...F2, fact_id: F1.fact_id }])
-  assert.equal(r.facts.length, 1)
-  assert.equal(r.voided[0].reason, 'contradicted')
+  assert.equal(r.facts.length, 1, 'the rebound fact must not be inherited')
+  assert.equal(r.voided.length, 1, 'and it must appear in the void register')
+  assert.ok(['contradicted', 'fabricated'].includes(r.voided[0].reason), `unexpected reason ${r.voided[0].reason}`)
 })
 
-test('by default a fact whose id does not address its content is still inherited (documented tolerance)', () => {
+test('R8.3: BY DEFAULT a fact whose id does not address its content is REFUSED (tolerance removed)', () => {
+  // INVERTED by CMD1 R8.3 + R10. This test previously asserted the OPPOSITE — that such a fact was
+  // "still inherited (documented tolerance)". That tolerance existed only because schemas.mjs said
+  // "normalised excerpt" without defining the normalisation (A-9): an undefined spec was forcing a
+  // fail-closed gate to run lenient while reporting green. R10 made canonical.mjs:normaliseExcerpt
+  // the SSOT, so the reason for the leniency is gone and silence now means CHECK.
   const forged = { ...F1, fact_id: '0000000000000000' }
   const r = inheritFacts([forged])
-  assert.equal(r.facts.length, 1)
-  assert.equal(r.facts[0].fact_id, '0000000000000000')
+  assert.equal(r.facts.length, 0, 'an unaddressed fact must NOT be inherited by default')
+  assert.equal(r.voided.length, 1, 'it must be recorded as void, never silently dropped')
+  assert.equal(r.voided[0].reason, 'fabricated')
+})
+
+test('R8.3: the gate does NOT fire on healthy input (both directions, per cmd3 contract2)', () => {
+  // A gate needs one test proving it FIRES and one proving it does not false-positive.
+  const r = inheritFacts([F1, F2])
+  assert.equal(r.facts.length, 2, 'correctly-addressed facts must pass the default check')
+  assert.equal(r.voided.length, 0, 'and produce no void entries')
+})
+
+test('R8.3: verifyAddress:false is still an EXPLICIT opt-out (silence != opt-out)', () => {
+  const forged = { ...F1, fact_id: '0000000000000000' }
+  const r = inheritFacts([forged], { verifyAddress: false })
+  assert.equal(r.facts.length, 1, 'an explicit opt-out must still work for a declared-lenient caller')
+  const rDefault = inheritFacts([forged])
+  assert.equal(rDefault.facts.length, 0, 'while omitting the option must NOT opt out')
 })
 
 test('with verifyAddress:true the same forged fact is voided as fabricated', () => {
