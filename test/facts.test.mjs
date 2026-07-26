@@ -168,6 +168,22 @@ test('throws TypeError on a non-string excerpt instead of addressing "undefined"
 group('GROUP 2 — mintFactId: content addressing')
 // ---------------------------------------------------------------------------
 
+test('FACT_ID_LENGTH and LIMITS.SHORT are PINNED to literals (anti-tautology, T18)', () => {
+  // Both were used ONLY as `FACT_ID_LENGTH` / `LIMITS.SHORT + 1` in assertions — expectations DERIVED
+  // from the constants under test, with no literal pin anywhere in the suite. Change FACT_ID_LENGTH to
+  // 8 and every id-length assertion still passed; change LIMITS.SHORT and the boundary case moved with
+  // it. Those assertions proved nothing. A change to either bound must now break this test and force a
+  // deliberate decision, which is the entire purpose of declaring a bound.
+  assert.equal(FACT_ID_LENGTH, 16, 'fact_id length changed — was that deliberate?')
+  assert.equal(LIMITS.SHORT, 512, 'LIMITS.SHORT changed — was that deliberate?')
+})
+
+test('an id is exactly 16 hex chars — asserted against the LITERAL, not the constant', () => {
+  const id = mintFactId(U1, 'anchor excerpt')
+  assert.equal(id.length, 16)
+  assert.match(id, /^[0-9a-f]{16}$/)
+})
+
 test(`returns exactly ${FACT_ID_LENGTH} lowercase hex characters`, () => {
   const id = mintFactId(U1, 'a verbatim span')
   assert.equal(id.length, FACT_ID_LENGTH)

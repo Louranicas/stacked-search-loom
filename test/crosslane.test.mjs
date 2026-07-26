@@ -77,6 +77,23 @@ test('SEAM: facts and receipt agree with EACH OTHER on the whole corpus', () => 
   }).map((c) => c.name)
   assert.deepEqual(bad, [], `divergent cases: ${bad.join(', ')}`)
 })
+test('SEAM: normaliseExcerpt is now a SINGLE implementation (5th consolidation, T20)', () => {
+  // facts.mjs carried an independent second copy. An observer probed 37 strings and measured ZERO
+  // divergences, so it was not a defect — it was a live seam of the class that has bitten this repo
+  // FIVE times. Reference-identity, not deep-equality: an equal copy is exactly what drifts.
+  assert.equal(F.normaliseExcerpt, C.normaliseExcerpt, 'facts must re-export the SSOT function itself, not a twin')
+})
+
+test('SEAM: the five consolidated rules all resolve to the SSOT module', () => {
+  // canonicalJson · OUTCOME_SEVERITY · normaliseExcerpt · evidenceRoot · receipt accessors.
+  assert.equal(F.canonicalJson, C.canonicalJson)
+  assert.equal(R.canonicalJson, C.canonicalJson)
+  assert.equal(F.normaliseExcerpt, C.normaliseExcerpt)
+  assert.equal(R.OUTCOME_SEVERITY, C.OUTCOME_SEVERITY)
+  assert.equal(typeof C.evidenceRoot, 'function')
+  assert.equal(typeof C.receiptField, 'function')
+})
+
 test('SEAM: exactly the known serializers exist — a NEW one must be registered here', () => {
   // Guards the drift class: a third module growing its own serializer without joining this suite.
   assert.equal(SERIALIZERS.length, 2, 'update SERIALIZERS when a module gains canonicalJson')
