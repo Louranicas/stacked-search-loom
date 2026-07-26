@@ -224,8 +224,7 @@ test('B08 DIRTY takes precedence over SCOPED in the verdict', () => {
   assert.match(r.out, /RESULT: DIRTY/)
 })
 test('B09 matching gate_sha and gate_sha_live is NOT dirty', () => {
-  const same = execFileSync('bash', ['-c', `git show ${HEAD}:test/gate-from-sha.sh | sha256sum | cut -c1-16`],
-    { cwd: REPO, encoding: 'utf8' }).trim()
+  const same = createHash('sha256').update(git('show', `${HEAD}:test/gate-from-sha.sh`)).digest('hex').slice(0, 16)
   const v = decl(HEAD, `gate_sha=${same}|gate_sha_live=${same}|`)
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) })
   assert.equal(r.rc, HEAD_RC, r.out)
@@ -251,8 +250,12 @@ test('B12 the gate identity is DERIVED for records that never recorded it', () =
   assert.match(r.out, /gate_sha not recorded — derived/)
 })
 test('B13 the reported gate hash matches an independent computation', () => {
-  const expect = execFileSync('bash', ['-c', 'git show dc0aa32:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
-    { cwd: REPO, encoding: 'utf8' }).trim()
+  // Computed through the SAME history handle the script uses. My first version shelled out to a bare
+  // `git show`, which fails in a .git-less extraction — and piped into sha256sum that yields
+  // e3b0c442…, the empty-string digest. So the test asserted the audit had produced a hash of NOTHING.
+  // Fourth appearance of that trap this session: A HASHER ALWAYS SUCCEEDS, so it manufactures a
+  // plausible digest from a failed producer unless the producer's status is checked first.
+  const expect = createHash('sha256').update(git('show', 'dc0aa32:test/gate-from-sha.sh')).digest('hex').slice(0, 16)
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([['cmd2.verifypoint.dc0aa32.FIX', decl('dc0aa32')]]) })
   assert.match(r.out, new RegExp(expect))
 })
@@ -342,7 +345,8 @@ test('D03 it refuses to declare when the gate produced no totals line', () => {
   assert.match(DECLARE_SRC, /REFUSING TO DECLARE/)
 })
 test('D04 it records the gate sha FROM THE COMMIT', () => {
-  assert.match(DECLARE_SRC, /git show "\$\{SHA\}:test\/gate-from-sha\.sh"/)
+  // Now routed through the GITH wrapper so it works from a worktree-less extraction (M3).
+  assert.match(DECLARE_SRC, /GITH show "\$\{SHA\}:test\/gate-from-sha\.sh"/)
 })
 test('D05 it records the working-tree gate sha too, so DIRTY is detectable', () => {
   assert.match(DECLARE_SRC, /GATE_SHA_LIVE=/)

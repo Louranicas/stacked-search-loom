@@ -40,8 +40,19 @@ if [ -z "$SESSION" ]; then
   exit 2
 fi
 
-ROOT="$(git rev-parse --show-toplevel)" || exit 1
+# M3 (OBS-GATE): the gate no longer hands suites a WORKING-TREE handle — it exports SSL2_GIT_DIR
+# (history only) and empties SSL2_REPO. So this script must work from a `git archive` EXTRACTION, which
+# has no `.git` at all and where `git rev-parse --show-toplevel` fails outright. It previously exited 1
+# there, silently producing no output, and 24 assertions in declarations.test.mjs failed with "input did
+# not match" — a cascade three layers from its cause.
+# History is reached through GIT_DIR when supplied; the working directory is simply where we already are.
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT=""
+[ -z "$ROOT" ] && ROOT="$PWD"
 cd "$ROOT" || exit 1
+# git invocations that need HISTORY (not a worktree) go through this wrapper.
+GITH() {
+  if [ -n "${SSL2_GIT_DIR:-}" ]; then git --git-dir "$SSL2_GIT_DIR" "$@"; else git "$@"; fi
+}
 
 LIVE_GATE="$(sha256sum ./test/gate-from-sha.sh 2>/dev/null | cut -c1-16)"
 if [ -z "$LIVE_GATE" ]; then
@@ -115,8 +126,8 @@ for key in $KEYS; do
   # passing tests red. Fixing one trap by introducing a byte-fidelity bug is not a fix.
   # `git cat-file -e` answers "does this blob exist" with an exit status and no output, so existence and
   # hashing stay separate concerns and the hash pipeline keeps the file's exact bytes.
-  if git cat-file -e "${sha}:test/gate-from-sha.sh" 2>/dev/null; then
-    derived_gate="$(git show "${sha}:test/gate-from-sha.sh" 2>/dev/null | sha256sum | cut -c1-16)"
+  if GITH cat-file -e "${sha}:test/gate-from-sha.sh" 2>/dev/null; then
+    derived_gate="$(GITH show "${sha}:test/gate-from-sha.sh" 2>/dev/null | sha256sum | cut -c1-16)"
   else
     derived_gate=""
   fi

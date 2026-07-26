@@ -10,7 +10,8 @@
 # Usage: test/declare-verifypoint.sh <sha> <session> [scope text]
 set -o pipefail
 SHA_IN="${1:-HEAD}"; SESSION="${2:?session required}"; SCOPE="${3:-}"
-ROOT="$(git rev-parse --show-toplevel)" || exit 1
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT=""
+[ -z "$ROOT" ] && ROOT="$PWD"
 cd "$ROOT" || exit 1
 SHA="$(git rev-parse --short "$SHA_IN")" || exit 1
 # THE GATE'S OWN IDENTITY IS PART OF THE DECLARATION.
@@ -28,8 +29,11 @@ SHA="$(git rev-parse --short "$SHA_IN")" || exit 1
 # gate script that differs from the committed one.
 # Same empty-hash trap as in audit-verifypoints.sh: a failed `git show` piped into sha256sum yields
 # e3b0c442…, so `[ -z ]` never fired and ABSENT-IN-COMMIT was unreachable. Check the producer first.
-if git cat-file -e "${SHA}:test/gate-from-sha.sh" 2>/dev/null; then
-  GATE_SHA="$(git show "${SHA}:test/gate-from-sha.sh" 2>/dev/null | sha256sum | cut -c1-16)"
+# Same M3 reasoning as audit-verifypoints.sh: history via GIT_DIR when the caller supplies it, so this
+# works from an extraction with no worktree.
+GITH() { if [ -n "${SSL2_GIT_DIR:-}" ]; then git --git-dir "$SSL2_GIT_DIR" "$@"; else git "$@"; fi; }
+if GITH cat-file -e "${SHA}:test/gate-from-sha.sh" 2>/dev/null; then
+  GATE_SHA="$(GITH show "${SHA}:test/gate-from-sha.sh" 2>/dev/null | sha256sum | cut -c1-16)"
 else
   GATE_SHA="ABSENT-IN-COMMIT"
 fi
