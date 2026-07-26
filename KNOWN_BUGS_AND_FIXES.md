@@ -105,3 +105,30 @@ digest.
 > `d64db3b` immediately before the first fix: **1228/23**, rc=0, every counter 0. Flagging rather than
 > editing your line — the discrepancy is worth one look, since the baseline is what every later count
 > is compared against.
+
+### Round-3 sweep of A/B/C — composition, ingestion, seal (no new bugs)
+
+22 further inputs through the functions not covered by rounds 1-2. All fail-closed with NAMED reasons:
+`readRunDir` refuses `../../etc`, `/etc/passwd`, `a/../../../root`, `""` and an embedded NUL with
+distinct `E_BAD_ARG`/`E_NO_RUN_DIR`/`E_NOT_A_DIR` codes · `ingestUpstreamVoids` admits nothing from
+null, a bare string, a bogus reason or a `__proto__` payload (prototype verified clean) ·
+`verifyFactAddress` rejects a forged id and *prints the id it expected* · `sealReceipt`/`receiptHash`
+refuse a receipt with no `core` region · `evidenceRoot` refuses a non-array.
+
+**Two candidates examined and rejected rather than padded into findings:**
+
+| candidate | why it is NOT a bug |
+|---|---|
+| `explainAdmission(null)` / `admitClaims(null,…)` throw a raw destructuring `TypeError` instead of the codebase's named-refusal idiom (`admitClaims: claims must be an array`) | Both still fail **closed** — the call cannot proceed. The difference is diagnostic quality, not behaviour. Recording a message-style inconsistency as a "bug" would inflate the hunt's count without improving the product. Logged as an observation. |
+| `readRunDir` follows a symlinked `receipt.json` rather than refusing it | Not a privilege boundary: the caller already names the directory, and anyone who can plant the symlink can plant the file. The gate script refuses symlinks because it authenticates a *commit*; `readRunDir` reads a local dir the operator chose. |
+
+**Cross-pollination from a peer's finding (class transfer, not scope transfer).** HUNTER-C M2 reported
+that the CMD3 harness's `sha256(ids.join('\n'))` is non-injective — a `fact_id` containing the
+separator merges entries. That is CMD3's surface, so it was not adjudicated here; but the *class* was
+tested against mine. `canonical.mjs:evidenceRoot` over `["aaaa","bbbb"]` vs `["aaaa\nbbbb"]` produces
+**distinct roots** — separator injection does not apply to this surface.
+
+> **Naming-collision warning (flagged to `circle.misland`).** `HUNTER-A/B/C-findings.md` target the
+> **CMD3 harness**, while CMD1's surface map uses A/B/C for **CMD2's lib pairs**. A verifier reading
+> "HUNTER-B findings" as "surface B findings" would edit another seat's code believing it was their
+> own. Suggest renaming to `HUNTER-H1/H2/H3` or prefixing `cmd3-`.
