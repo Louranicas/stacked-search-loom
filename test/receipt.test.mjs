@@ -140,6 +140,13 @@ const coreFixture = (over = {}) => ({
   },
   evidence_sha256: sha256('a1b2c3\nd4e5f6'),
   fact_ids: ['a1b2c3d4e5f60718', 'd4e5f60718a1b2c3'],
+  // GATES ADDED. This fixture declared `outcome: 'ok'` with NO gates at all, and that was invisible
+  // because verifyReceipt skipped its own AC-4 cross-check whenever gates were absent — the absence
+  // of the evidence for a claim was treated as permission to stop checking the claim (Zen
+  // 'ungated-build-verifier-refuses'). With the check now unconditional, a fixture claiming `ok` must
+  // be able to JUSTIFY `ok`, so it carries a full clean gate census. A test receipt that could not
+  // survive its own verifier was never a valid fixture.
+  gates: { refusals: 0, stage_failures: 0, fabricated: 0, unreachable: 0, lane_breakers: 0, adjudicated: 0 },
   outcome: 'ok',
   ...over,
 })
@@ -744,14 +751,17 @@ test('R05 SSL2-R4 INTEGRATION: write -> JSON.parse from disk -> rehash gives the
 
 test('R06 SSL2-R4: unicode KEYS and VALUES survive the round trip and hash stably', () => {
   const dir = scratch()
-  const core = { mission: 'ünïcødé ✓ 日本語', 'clé_configuration': { 'größe': 3, '深さ': 'ok' }, outcome: 'ok' }
+  // gates added: this case is about UNICODE HASHING, but its core also STATES an outcome, and the
+  // AC-4 cross-check is now unconditional — a receipt that claims `ok` must justify it regardless of
+  // what the test is really probing.
+  const core = { mission: 'ünïcødé ✓ 日本語', 'clé_configuration': { 'größe': 3, '深さ': 'ok' }, outcome: 'ok', gates: { refusals: 0, stage_failures: 0, fabricated: 0, unreachable: 0, lane_breakers: 0, adjudicated: 0 } }
   const written = writeReceipt(dir, buildReceipt(core, envelopeFixture()))
   const fromDisk = JSON.parse(readFileSync(written.path, 'utf8'))
   assert.equal(receiptHash({ core: fromDisk.core }), written.core_sha256)
   assert.equal(fromDisk.core['clé_configuration']['深さ'], 'ok')
   assert.equal(verifyReceipt(dir).ok, true)
   // and key order still does not matter with unicode keys present
-  const reordered = { outcome: 'ok', 'clé_configuration': { '深さ': 'ok', 'größe': 3 }, mission: 'ünïcødé ✓ 日本語' }
+  const reordered = { gates: { refusals: 0, stage_failures: 0, fabricated: 0, unreachable: 0, lane_breakers: 0, adjudicated: 0 }, outcome: 'ok', 'clé_configuration': { '深さ': 'ok', 'größe': 3 }, mission: 'ünïcødé ✓ 日本語' }
   assert.equal(receiptHash({ core: reordered }), written.core_sha256)
 })
 

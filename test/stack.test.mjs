@@ -27,6 +27,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { mintFactId } from '../lib/facts.mjs'
 import { evidenceRoot as ssotEvidenceRoot } from '../lib/canonical.mjs'
+import { sealReceipt } from '../lib/receipt.mjs'
 import { join } from 'node:path'
 
 import {
@@ -621,9 +622,42 @@ test('falls back to a nested stable core (AC-5 hashed-core / volatile-envelope s
   assert.deepEqual(p, { run_id: 'C', evidence_sha256: 'deadbeef' })
 })
 
-test('a top-level value wins over the nested core', () => {
-  const p = stackProvenance({ run_id: 'top', evidence_sha256: 'top-sha', core: { run_id: 'nested' } })
-  assert.equal(p.run_id, 'top')
+test('CRIT-1 precedence: CORE wins for AUTHORITATIVE fields (this test previously asserted the opposite)', () => {
+  // INVERTED, and the inversion is a security fix. This asserted that a TOP-LEVEL value wins over
+  // `core` — which would let a tamperer ADD a flat `outcome`/`evidence_sha256` to SHADOW the hashed
+  // one while leaving core_sha256 intact and verifying. `core` is the only region a verifier can
+  // vouch for, so `core` must win. Precedence here is a security property, not a convenience.
+  const p = stackProvenance({
+    run_id: 'r1', evidence_sha256: 'flat-shadow', core: { evidence_sha256: 'hashed-truth' },
+  })
+  assert.equal(p.error, undefined, `provenance failed: ${p.reason}`)
+  assert.equal(p.evidence_sha256, 'hashed-truth', 'a flat field must NOT shadow the hashed one')
+})
+
+test('CRIT-1 precedence: a flat field IS read when the receipt has no core (legacy shape)', () => {
+  const p = stackProvenance({ run_id: 'r1', evidence_sha256: 'flat-only' })
+  assert.equal(p.evidence_sha256, 'flat-only')
+  assert.equal(p.run_id, 'r1')
+})
+
+test('CRIT-1 precedence: run_id is VOLATILE so envelope is a legitimate home', () => {
+  // sealReceipt writes run_id to envelope. Reading it there is what makes a SEALED receipt
+  // stackable at all — previously stackProvenance never looked and returned E_NO_RUN_ID on every
+  // receipt the chokepoint produced.
+  const p = stackProvenance({ core: { evidence_sha256: 'e' }, envelope: { run_id: 'from-envelope' } })
+  assert.equal(p.run_id, 'from-envelope')
+})
+
+test('CRIT-1 a SEALED receipt is now readable end-to-end by both halves', () => {
+  // The composition that was broken: canStack + stackProvenance against a real sealReceipt output.
+  const sealed = sealReceipt(
+    { mission: 'm', evidence_sha256: 'a'.repeat(64), gates: { stage_failures: [], fabricated: [], unreachable: [], lane_breakers: [], refusals: [] } },
+    { run_id: 'run-x' },
+  )
+  assert.equal(canStack(sealed).ok, true, `canStack refused a sealed receipt: ${canStack(sealed).reason}`)
+  const p = stackProvenance(sealed)
+  assert.equal(p.error, undefined, `stackProvenance failed: ${p.reason}`)
+  assert.equal(p.run_id, 'run-x')
 })
 
 test('missing run_id → E_NO_RUN_ID (never synthesised)', () => {
