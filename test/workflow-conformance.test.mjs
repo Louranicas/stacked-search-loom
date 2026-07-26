@@ -527,6 +527,80 @@ test('I03 this suite reports a machine-readable count', () => {
   assert.match(readFileSync(join(HERE, 'workflow-conformance.test.mjs'), 'utf8'), /SSL2-COUNT/)
 })
 
+// ═══ W4 · finding.35 — THE ENTRY POINT MUST NOT DROP THE EVIDENCE CHAIN ═════════════════════════
+// The founding MEDIUM-4, live in the entry point long after lib/ was clean. It was FOUR strips, not
+// one, and the fourth is the root: the RRF aggregation discarded key_facts/excerpt BEFORE synthesis
+// existed, so fixing the adversary alone would have achieved nothing.
+
+test('W4-01 the RRF aggregation ACCUMULATES key_facts instead of discarding them', () => {
+  assert.match(WF_CODE, /e\.key_facts\.add\(kf\)/)
+  assert.match(WF_CODE, /key_facts: \[\.\.\.e\.key_facts\]/)
+})
+test('W4-02 ranked carries the verbatim excerpt through', () => {
+  assert.match(WF_CODE, /excerpt: e\.excerpt/)
+})
+test('W4-03 the excerpt is the FIRST span, not a concatenation', () => {
+  // Concatenating spans from several clusters would fabricate a passage that exists in no source.
+  assert.match(WF_CODE, /if \(e\.excerpt === null/)
+})
+test('W4-04 resource_table REQUIRES key_facts and excerpt', () => {
+  const req = extract('SYNTH_SCHEMA').properties.resource_table.items.required
+  assert.ok(req.includes('key_facts'), 'key_facts must survive synthesis')
+  assert.ok(req.includes('excerpt'), 'the verbatim span must survive synthesis')
+})
+test('W4-05 key_facts has minItems 1 — an empty evidence array is not evidence', () => {
+  assert.equal(extract('SYNTH_SCHEMA').properties.resource_table.items.properties.key_facts.minItems, 1)
+})
+test('W4-06 spine_claims are OBJECTS, not bare strings', () => {
+  // `array<string>` was the v1 shape: assertions with nothing to check them against.
+  assert.equal(extract('SYNTH_SCHEMA').properties.spine_claims.items.type, 'object')
+})
+test('W4-07 every spine claim must CITE — supported_by + excerpts, both required', () => {
+  const req = extract('SYNTH_SCHEMA').properties.spine_claims.items.required
+  for (const f of ['claim', 'supported_by', 'excerpts']) assert.ok(req.includes(f), `missing ${f}`)
+})
+test('W4-08 a claim must cite at least one source and at least one span', () => {
+  const props = extract('SYNTH_SCHEMA').properties.spine_claims.items.properties
+  assert.equal(props.supported_by.minItems, 1)
+  assert.equal(props.excerpts.minItems, 1)
+})
+test('W4-09 citation is documented as EXISTENCE, never support', () => {
+  // The AC-7 distinction. minItems + a resolvable URL prove the evidence exists; whether it BEARS the
+  // claim is the adversary's call, and conflating them is the defect v2 exists to close.
+  assert.match(WF, /existence, not support/i)
+})
+test('W4-10 AC-1.c — the adversary receives key_facts AND the excerpt, not names and URLs', () => {
+  // It was handed {name, url, clusters} and asked whether the verified set backs each claim, while being
+  // shown nothing the set said. Any verdict was about plausibility, not support.
+  const advCall = WF.slice(WF.indexOf('synthesis adversary'), WF.indexOf("phase: 'Adversary'"))
+  assert.match(advCall, /key_facts: r\.key_facts/)
+  assert.match(advCall, /excerpt: r\.excerpt/)
+})
+test('W4-11 the synthesis PROMPT asks for the carry-through the schema requires', () => {
+  // A schema migration whose prompt still asks for the old shape fails validation at runtime, and no
+  // test executes a workflow — so prompt/schema agreement is asserted here or nowhere.
+  const synthPrompt = WF.slice(WF.indexOf('resource_table row'), WF.indexOf("phase: 'Synthesize'"))
+  assert.match(synthPrompt, /CARRY THROUGH its key_facts/)
+  assert.match(synthPrompt, /do not summarise, re-derive or drop/)
+})
+test('W4-12 the synthesis prompt specifies the spine-claim OBJECT shape', () => {
+  const synthPrompt = WF.slice(WF.indexOf('resource_table row'), WF.indexOf("phase: 'Synthesize'"))
+  assert.match(synthPrompt, /supported_by/)
+  assert.match(synthPrompt, /excerpts/)
+})
+test('W4-13 the adversary prompt judges the CHAIN, not the world', () => {
+  // A claim true in the world but unsupported by its cited spans is UNSUPPORTED — otherwise the
+  // adversary rewards plausibility, which is what the evidence chain exists to stop.
+  assert.match(WF, /you are judging the CHAIN, not the fact/)
+})
+test('W4-14 no projection between verify and adversary drops the evidence again', () => {
+  // The root defect was a re-projection nobody noticed. Any `ranked.map` handing objects onward must
+  // carry key_facts, or the chain breaks at that point instead.
+  for (const m of WF_CODE.matchAll(/ranked\.map\(\(r\) => \(\{([^}]*)\}\)/g)) {
+    assert.match(m[1], /key_facts/, `a ranked projection drops key_facts: ${m[1].slice(0, 60)}`)
+  }
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`workflow-conformance.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)

@@ -397,14 +397,38 @@ const SYNTH_SCHEMA = {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['name', 'url', 'kind', 'role', 'clusters'],
+        // finding.35, the founding MEDIUM-4: this projected to five fields and DROPPED key_facts and
+        // excerpt, so the evidence that survived the verify boundary died here. The whole loom must not
+        // drop evidence — a resource table that names sources without carrying what they SAID is a
+        // bibliography, not a chain.
+        required: ['name', 'url', 'kind', 'role', 'clusters', 'key_facts', 'excerpt'],
         properties: {
           name: { type: 'string' }, url: { type: 'string' }, kind: { type: 'string' },
           role: { type: 'string' }, clusters: { type: 'array', items: { type: 'string' } },
+          key_facts: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'carried through from verify — never re-derived' },
+          excerpt: { type: 'string', description: 'verbatim span from the source, carried through' },
         },
       },
     },
-    spine_claims: { type: 'array', items: { type: 'string' }, description: 'the load-bearing cross-cluster interpretation claims (INTERPRETED, not verified — the adversary judges these)' },
+    // SPINE CLAIMS NOW CITE. They were `array<string>`: bare assertions with nothing to check them
+    // against, which is the v1 defect this project exists to close — a claim that looks sourced because
+    // it sits beside a resource table is worse than one that visibly is not.
+    // `supported_by` is a URL list rather than a fact_id list because a workflow has NO LEDGER and no
+    // crypto (see the DECLARED DIVERGENCE above); a URL from the verified set is what this runtime can
+    // resolve. minItems 1 proves the claim CITES something. It does NOT prove support — that is exactly
+    // what the adversary is for, and conflating the two is the AC-7 error.
+    spine_claims: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['claim', 'supported_by', 'excerpts'],
+        properties: {
+          claim: { type: 'string', description: 'the load-bearing cross-cluster interpretation (INTERPRETED, not verified)' },
+          supported_by: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'URLs from the VERIFIED set this claim rests on — existence, not support' },
+          excerpts: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'verbatim spans the claim rests on, copied from the verified set' },
+        },
+      },
+    },
     gaps: { type: 'array', items: { type: 'string' } },
   },
 }
@@ -565,13 +589,23 @@ const byUrl = new Map()
 liveClusters.forEach((v, ci) => {
   (v.verified || []).forEach((r) => {
     const key = (r.url || r.name || '').replace(/\/+$/, '').toLowerCase()
-    const e = byUrl.get(key) || { name: r.name, url: r.url, kinds: new Set(), clusters: new Set(), confs: [], rrf: 0 }
+    // EVIDENCE IS ACCUMULATED HERE, NOT DISCARDED (finding.35 root).
+    // This aggregation used to keep only name/url/kind/clusters/confidence, so `key_facts` and `excerpt`
+    // — which the verify boundary now carries — were dropped BEFORE synthesis existed. Fixing the
+    // adversary alone would have achieved nothing: the evidence was already gone by the time it ran.
+    // key_facts UNION across clusters (the same source can support different claims in different
+    // clusters); excerpt keeps the FIRST verbatim span seen, because a span is a quotation from one
+    // place and concatenating spans from several would fabricate a passage that exists nowhere.
+    const e = byUrl.get(key) || { name: r.name, url: r.url, kinds: new Set(), clusters: new Set(), confs: [], rrf: 0, key_facts: new Set(), excerpt: null }
     e.clusters.add(v.cluster); e.kinds.add(r.kind); e.confs.push(r.confidence || 0); e.rrf += 1 / (RRF_K + ci)
+    for (const kf of (r.key_facts || [])) e.key_facts.add(kf)
+    if (e.excerpt === null && typeof r.excerpt === 'string' && r.excerpt !== '') e.excerpt = r.excerpt
     byUrl.set(key, e)
   })
 })
 const ranked = [...byUrl.values()].map((e) => ({
   name: e.name, url: e.url, kind: [...e.kinds][0], clusters: [...e.clusters], cluster_count: e.clusters.size,
+  key_facts: [...e.key_facts], excerpt: e.excerpt,
   mean_confidence: Number((e.confs.reduce((a, b) => a + b, 0) / e.confs.length).toFixed(3)),
   rrf_score: Number((e.rrf + e.confs.reduce((a, b) => a + b, 0) / e.confs.length).toFixed(4)),
 })).sort((a, b) => b.cluster_count - a.cluster_count || b.rrf_score - a.rrf_score)
@@ -586,7 +620,18 @@ const synthesis = await agent(
   `Synthesis weaver. MISSION: "${TOPIC}".\nRRF-ranked verified resources from ${liveClusters.length} clusters (cluster_count = independent clusters that surfaced it; high counts ARE the spine):\n` +
   `${JSON.stringify(ranked, null, 2)}\n\nUnderlying verified detail:\n${JSON.stringify(allVerified.map((r) => ({ name: r.name, url: r.url, what: r.what_it_is, conf: r.confidence, cluster: r.cluster })), null, 2)}\n\n` +
   `Produce resource_table (name, url, kind, role, clusters) ORDERED by the RRF ranking — each 'role' stating how the resource serves the MISSION. ` +
-  `Then spine_claims — the load-bearing CROSS-CLUSTER interpretation claims (lead with highest cluster_count). These are INTERPRETATION, not verified fact; a separate adversary will judge them, so state them as falsifiable claims. ` +
+  // THE PROMPT MOVES WITH THE SCHEMA. When I migrated the verify boundary and left its prompt asking for
+  // the old field, the agent would have emitted it, failed validation, and the stage would have returned
+  // null — a schema change that silently breaks the runtime. Nothing here executes a workflow in tests,
+  // so the conformance suite asserts prompt/schema agreement instead.
+  `For EACH resource_table row, CARRY THROUGH its key_facts and its verbatim excerpt from the verified ` +
+  `set below — do not summarise, re-derive or drop them. A resource table that names sources without ` +
+  `what they SAID is a bibliography, not an evidence chain.\n` +
+  `Then spine_claims — the load-bearing CROSS-CLUSTER interpretation claims (lead with highest cluster_count). ` +
+  `Each is an OBJECT: {claim, supported_by:[urls from the VERIFIED set], excerpts:[verbatim spans you copied ` +
+  `from those sources]}. At least one of each. These are INTERPRETATION, not verified fact; a separate ` +
+  `adversary judges them, so state them as falsifiable claims and cite what they rest on. Citing proves ` +
+  `the evidence EXISTS — it does not assert the evidence SUPPORTS you; that is the adversary's call. ` +
   `Then gaps (include unfetched/footer-only sources and the lowest-confidence items: ${JSON.stringify(lowConf)}).`,
   { phase: 'Synthesize', label: 'synthesize', schema: SYNTH_SCHEMA },
 )
@@ -596,8 +641,17 @@ let adversary = null
 if (DO_ADVERSARY && synthesis && synthesis.spine_claims && synthesis.spine_claims.length) {
   adversary = await agent(
     `You are a synthesis adversary (judge outside the loop). Default to skepticism. Below are interpretation 'spine claims' and the VERIFIED resource set they must rest on.\n` +
-    `Spine claims:\n${JSON.stringify(synthesis.spine_claims, null, 2)}\n\nVerified resources (the ONLY evidence you may use):\n${JSON.stringify(ranked.map((r) => ({ name: r.name, url: r.url, clusters: r.clusters })), null, 2)}\n\n` +
-    `For each claim, return verdict SUPPORTED (the verified set directly backs it), UNSUPPORTED (the verified set contradicts or fails to back it), or SPECULATIVE (plausible but the verified set is silent), plus a one-line why. Judge ONLY against the verified set — not your own knowledge.`,
+    // AC-1.c AT THE ENTRY POINT: the adversary was handed `{name, url, clusters}` — NAMES AND URLS ONLY.
+    // It was asked to judge whether the verified set backs each claim while being shown nothing the set
+    // actually said. That is evidence starvation, the founding defect verbatim, and any verdict it
+    // returned was about plausibility rather than support. It now receives key_facts and the verbatim
+    // excerpt, which is what "judge ONLY against the verified set" requires in order to mean anything.
+    `Spine claims (each cites supported_by URLs + excerpts):\n${JSON.stringify(synthesis.spine_claims, null, 2)}\n\nVerified resources — the ONLY evidence you may use, WITH what each source actually said:\n${JSON.stringify(ranked.map((r) => ({ name: r.name, url: r.url, clusters: r.clusters, key_facts: r.key_facts, excerpt: r.excerpt })), null, 2)}\n\n` +
+    `For each claim, return verdict SUPPORTED (the excerpts and key_facts directly back it), UNSUPPORTED ` +
+    `(the verified set contradicts it or is silent where it should not be), or SPECULATIVE (plausible but ` +
+    `the verified set does not speak to it), plus a one-line why quoting the span you relied on. Judge ONLY ` +
+    `against the verified set — not your own knowledge. A claim whose cited excerpts do not bear it out is ` +
+    `UNSUPPORTED even if it is true in the world: you are judging the CHAIN, not the fact.`,
     { phase: 'Adversary', label: 'adversary', schema: ADVERSARY_SCHEMA },
   )
 }
