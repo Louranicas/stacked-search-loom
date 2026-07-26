@@ -29,5 +29,9 @@ const rows = [
 ]
 for (const row of rows) console.log(`${row.pass ? 'EXPECTED' : 'DEFECT'} ${row.id} :: ${row.detail}`)
 const defects = rows.filter((r) => !r.pass)
+// Count BOUND to the adjudication moment (R22) and EMITTED, because gate-from-sha refuses a suite
+// that will not state its count — my own rule, and I omitted the line when vendoring these three.
+const SSL2_ADJUDICATED = rows.length
 console.log(`SUMMARY defects=${defects.length}/${rows.length}`)
 process.exitCode = defects.length ? 1 : 0
+console.log(`\nSSL2-COUNT ${SSL2_ADJUDICATED}`)
