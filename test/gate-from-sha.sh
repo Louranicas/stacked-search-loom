@@ -20,6 +20,16 @@ git -C "$REPO_ROOT" archive "$SHA" | tar -x -C "$WORK" || { echo "FAIL: cannot e
 RESOLVED="$(git -C "$REPO_ROOT" rev-parse --short "$SHA")"
 
 echo "GATE-FROM-SHA $RESOLVED  (extracted to a temp dir; working tree NOT consulted)"
+
+# docs/TEST_MAP.md IS THE SSOT FOR WHAT GETS HELD TO THE FLOOR (R35), so an unreadable map is not a
+# missing nicety — it is the absence of the standard itself. Deriving from a file that is not there
+# yields ZERO rows and therefore zero checks, which reads as "everything passed". Refuse instead.
+if [ ! -r "$WORK/docs/TEST_MAP.md" ]; then
+  echo "GATE: CONFIGURATION REFUSED — docs/TEST_MAP.md is absent or unreadable in $RESOLVED"
+  echo "      It is the SSOT for the floor-scan module set. Deriving from an absent file yields zero"
+  echo "      rows and zero checks, which is indistinguishable from a clean run."
+  exit 3
+fi
 echo "--------------------------------------------------------------------------"
 
 # Every lib module must have a declared covering suite. An untracked suite is now a HARD FAIL
@@ -114,7 +124,14 @@ for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
     continue
   fi
   base="$(basename "$f")"
-  if [ "$rc" -ne 0 ] && printf '%s' "$EXPECTED_RED" | /usr/bin/grep -qF -- "$base"; then
+  # EXACT-TOKEN MATCH, not substring. `grep -qF "$base"` against the whitespace-joined list matched any
+  # SUBSTRING of a listed name: I verified `dverse.test.mjs` matches `adverse.test.mjs`. A probe with such
+  # a name that FAILED would be silently reclassified as expected-red — merge-blocking but not FAILING —
+  # so an unlisted red probe could ride in on a listed one's name. The carve-out that exists so a known
+  # defect can sit red must never widen by accident; a fuzzy match on an allowlist is a fail-open.
+  red_listed=0
+  for _er in $EXPECTED_RED; do [ "$_er" = "$base" ] && red_listed=1 && break; done
+  if [ "$rc" -ne 0 ] && [ "$red_listed" -eq 1 ]; then
     d="$(printf '%s' "$out" | /usr/bin/grep -oE 'DEFECTS=[0-9]+' | head -1)"
     printf '  %-26s rc=%s rows=%s  EXPECTED-RED (%s) — MERGE-BLOCKING\n' "$base" "$rc" "$n" "${d:-defects}"
     expected_red=$((expected_red + 1))
@@ -161,11 +178,44 @@ echo "--------------------------------------------------------------------------
 echo "T50 FLOOR — per-module test count (>= $MIN) + TEST_MAP declaration check"
 below=0
 drift=0
-for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
-  [ -e "$m" ] || continue
-  d="$(basename "$(dirname "$m")")"
-  b="$(basename "$m" .mjs)"
-  suite="$WORK/test/$b.test.mjs"
+# ── THE FLOOR SET IS DERIVED FROM docs/TEST_MAP.md, NOT FROM A HARDCODED GLOB (R35 root fix) ─────
+#
+# It used to be `lib/*.mjs bin/*.mjs`. Zen finding.41: I added a TEST_MAP row for
+# `test/gate-from-sha.sh` declaring 33 tests — below the floor of 50 — and the gate reported
+# below-floor=0 PASS, because a path outside those two directories was invisible to the scan. The map
+# had become a place a sub-floor count could sit and pass: declared, and structurally unenforceable.
+#
+# I first fixed that by ADDING a second loop over the declared rows. CMD1 called that a patch and was
+# right: two sources for one question is how they diverge, and the next directory added to the repo would
+# reopen the identical hole. WIDENING WHAT IS DECLARED WITHOUT WIDENING WHAT IS SCANNED CREATES A BYPASS,
+# and the bypass looks like coverage — so the answer is one source, and it must be the SSOT.
+#
+# The glob does not disappear, it changes job: the MISSING-SUITE walk above still asserts that every
+# lib/ and bin/ module IS declared here, so a module cannot escape the floor by being left out of the
+# map. Declaration decides WHAT is held; the glob decides that nothing may go undeclared.
+MODULE_ROWS="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" | /usr/bin/grep -E '`[^`]+\.(mjs|js|sh)`')"
+if [ -z "$MODULE_ROWS" ]; then
+  echo "  TEST_MAP declares NO modules — the floor set would be empty, which is not a pass"
+  below=$((below + 1))
+fi
+while IFS= read -r row; do
+  [ -z "$row" ] && continue
+  m="$(printf '%s' "$row" | /usr/bin/grep -oE '`[^`]+`' | head -1 | tr -d '`')"
+  [ -z "$m" ] && continue
+  d="$(dirname "$m")"
+  b="$(basename "$m")"; b="${b%.mjs}"; b="${b%.js}"; b="${b%.sh}"
+  # THE ROW'S DECLARED SUITE IS AUTHORITATIVE WHEN IT NAMES ONE.
+  # This used to compute `test/<module>.test.mjs` by CONVENTION and consult the declaration only when that
+  # file was absent — so a row naming `test/ghost.test.mjs` was silently ignored whenever the conventional
+  # suite happened to exist. The map said one thing and the gate did another: another declared-but-ignored
+  # value, the same class as MAX_FACTS, the unchecked counts, and the floor set itself. Found by my own
+  # E05 while covering the gate's refusal paths.
+  declared="$(printf '%s' "$row" | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
+  if [ -n "$declared" ]; then
+    suite="$WORK/$declared"
+  else
+    suite="$WORK/test/$b.test.mjs"
+  fi
   if [ ! -f "$suite" ]; then
     # Shared coverage is legitimate but must be DECLARED in docs/TEST_MAP.md (R8 "no padding").
     # An undeclared module with no suite is already a hard FAIL above; here we resolve the declared
@@ -174,25 +224,24 @@ for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
     # then take the first test/... token on it. Plain fixed-string match on the module path, so no
     # regex escaping is involved (my first attempt mangled backticks through a heredoc and silently
     # resolved nothing — which then FAILED the gate closed, correctly, but for the wrong reason).
-    declared="$(/usr/bin/grep -F "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null \
-      | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
+    declared="$(printf '%s' "$row" | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
     [ -n "$declared" ] && suite="$WORK/$declared"
   fi
   if [ ! -f "$suite" ]; then
-    echo "  $d/$b.mjs -> NO RESOLVABLE SUITE — cannot be held to the floor"
+    echo "  $m -> NO RESOLVABLE SUITE — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
   sout="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${suite#"$WORK"/}" 2>&1)"
   sn="$(printf '%s' "$sout" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
   if [ -z "$sn" ]; then
-    echo "  $d/$b.mjs -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
+    echo "  $m -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
   if [ "$sn" -lt "$MIN" ]; then
-    echo "  $d/$b.mjs -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
+    echo "  $m -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
     below=$((below + 1))
   else
-    printf '  %-22s -> %-26s %s tests\n' "$d/$b.mjs" "$(basename "$suite")" "$sn"
+    printf '  %-24s -> %-26s %s tests\n' "$m" "$(basename "$suite")" "$sn"
   fi
   # ── DECLARED COUNT MUST EQUAL THE MEASURED COUNT ────────────────────────────────────────────────
   # docs/TEST_MAP.md carries a test count per module and NOTHING CHECKED IT. Three rows had drifted
@@ -200,23 +249,25 @@ for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
   # it. That is the same defect as declaring a verifypoint of 793 against a gate of 796 (R25(1)): a
   # number typed once and never re-derived. An unchecked declaration is decoration, and decoration in a
   # document whose job is coverage reads as coverage. So the map is now held to the suite it describes.
-  row="$(/usr/bin/grep -F "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null | head -1)"
+  row="$row"  # the row IS the iteration subject now — no second lookup to drift from
   if [ -z "$row" ]; then
-    echo "      TEST_MAP: no row for $d/$b.mjs — a module absent from the map is undeclared coverage"
+    echo "      TEST_MAP: no row for $m — a module absent from the map is undeclared coverage"
     drift=$((drift + 1))
   else
     dn="$(printf '%s' "$row" | awk -F'|' '{gsub(/[^0-9]/,"",$4); print $4}')"
     if [ -z "$dn" ]; then
       # Fail CLOSED: a row whose count field is not a plain integer cannot be compared, and treating
       # "unparseable" as "fine" is how a check becomes advisory.
-      echo "      TEST_MAP: row for $d/$b.mjs has no parseable count — cannot be held to its declaration"
+      echo "      TEST_MAP: row for $m has no parseable count — cannot be held to its declaration"
       drift=$((drift + 1))
     elif [ "$dn" -ne "$sn" ]; then
-      echo "      TEST_MAP DRIFT: $d/$b.mjs declares $dn tests, $(basename "$suite") reports $sn"
+      echo "      TEST_MAP DRIFT: $m declares $dn tests, $(basename "$suite") reports $sn"
       drift=$((drift + 1))
     fi
   fi
-done
+done <<MAPROWS
+$MODULE_ROWS
+MAPROWS
 
 echo "--------------------------------------------------------------------------"
 echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below; map-drift=$drift; counter-contradictions=$contradict"

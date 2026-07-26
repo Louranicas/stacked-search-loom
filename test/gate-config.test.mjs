@@ -30,7 +30,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, copyFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, copyFileSync, cpSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -236,6 +236,178 @@ test('D05 the scar is recorded at the site, not just in a commit message', () =>
 })
 test('D06 the block still avoids set -e', () => {
   assert.equal(/^set -e/m.test(SRC), false)
+})
+
+// ═══ E. THE GATE'S OTHER REFUSAL PATHS ══════════════════════════════════════════════════════════
+// Reaching the T50 floor by covering surface that was genuinely untested, not by padding (Zen Z11:
+// "retired controls are not padding"). Every test below drives a DIFFERENT branch of the gate and
+// asserts an exit code or a counter — the two things a caller can act on. The gate was the last
+// unhardened surface in the repo (CMD1 R35: "audit it whole"), and these are the holes I found by
+// probing it rather than by reading it.
+
+/**
+ * Clone the fixture, mutate it, commit, and run the real gate against it.
+ * @param {(dir: string) => void} mutate applied before the commit
+ * @param {Record<string,string>} [env]
+ */
+function gateWith(mutate, env = {}) {
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-gcmut-'))
+  cpSync(FIXTURE, d, { recursive: true })
+  rmSync(join(d, '.git'), { recursive: true, force: true })
+  mutate(d)
+  const git = (...a) => execFileSync('git', a, { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  git('init', '-q', '.'); git('add', '-A')
+  git('-c', 'user.email=f@ssl2.test', '-c', 'user.name=f', 'commit', '-qm', 'mutant')
+  const e = { ...process.env, ...env }
+  delete e.SSL2_REPO
+  delete e.SSL2_TEST_MIN
+  try {
+    const out = execFileSync('bash', ['test/gate-from-sha.sh', 'HEAD'],
+      { cwd: d, encoding: 'utf8', env: e, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] })
+    return { rc: 0, out }
+  } catch (er) {
+    return { rc: typeof er.status === 'number' ? er.status : -1, out: `${er.stdout ?? ''}${er.stderr ?? ''}` }
+  }
+}
+const MAP = (rows) => `| module | suite | tests | notes |\n|---|---|---|---|\n${rows}\n`
+const ROW = '| `lib/widget.mjs` | `test/widget.test.mjs` | 60 | fixture |'
+
+test('E01 an ABSENT docs/TEST_MAP.md REFUSES — the SSOT cannot be optional', () => {
+  // Deriving the floor set from a file that is not there yields ZERO rows and therefore zero checks,
+  // which is indistinguishable from a clean run. Found by asking "what if the SSOT is missing?".
+  const g = gateWith((d) => rmSync(join(d, 'docs', 'TEST_MAP.md')))
+  assert.equal(g.rc, REFUSAL_RC, g.out.slice(0, 300))
+  assert.match(g.out, /TEST_MAP\.md is absent or unreadable/)
+})
+test('E02 the absent-map refusal explains why zero rows is not a pass', () => {
+  const g = gateWith((d) => rmSync(join(d, 'docs', 'TEST_MAP.md')))
+  assert.match(g.out, /indistinguishable from a clean run/)
+})
+test('E03 the unreadable-map guard is a READ test, not just an existence test', () => {
+  // I tried to drive this behaviourally and could not, honestly: git stores only the exec bit, so a
+  // mode-000 file cannot survive `git archive` — and `git add -A` refuses to read it in the first place.
+  // The extraction always yields 644. So the `-r` branch is unreachable through git, and asserting it
+  // behaviourally would require faking a condition git cannot produce.
+  // Asserted structurally instead, and the limitation is stated rather than hidden: a test that cannot
+  // reach its branch should say so, not quietly assert something weaker under the original name.
+  assert.match(SRC, /if \[ ! -r "\$WORK\/docs\/TEST_MAP\.md" \]/,
+    'the guard must test READABILITY, not mere existence — an unreadable SSOT is as empty as an absent one')
+})
+test('E04 a TEST_MAP with NO module rows is not a pass', () => {
+  // An empty floor set means nothing is held; silence there would be the same bypass as an absent file.
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'), MAP('')))
+  assert.notEqual(g.rc, 0, g.out.slice(-300))
+  assert.match(g.out, /declares NO modules/)
+})
+test('E05 a module DECLARED but whose suite is absent is caught', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+    MAP('| `lib/widget.mjs` | `test/ghost.test.mjs` | 60 | missing |')))
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /NO RESOLVABLE SUITE/)
+})
+test('E06 a suite that reports NO count is treated as a FAILURE, not skipped', () => {
+  // "A suite that will not state its count cannot be gated" — silence must never read as success.
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'widget.test.mjs'), 'console.log("hello")\n'))
+  assert.notEqual(g.rc, 0, g.out.slice(-400))
+  assert.match(g.out, /COUNT-UNREPORTED/)
+})
+test('E07 a suite that EXITS NON-ZERO fails the gate', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'widget.test.mjs'),
+    'console.log("SSL2-COUNT 60")\nprocess.exit(1)\n'))
+  assert.equal(g.rc, 1)
+  assert.match(g.out, /failing=1/)
+})
+test('E08 TEST_MAP DRIFT is detected when the declared count is wrong', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | 59 | off by one |')))
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /TEST_MAP DRIFT/)
+  assert.match(g.out, /declares 59 tests.*reports 60/)
+})
+test('E09 a row with an UNPARSEABLE count fails closed', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | many | prose |')))
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /no parseable count/)
+})
+test('E10 an UNDECLARED lib module is caught by the missing-suite walk', () => {
+  // The glob's remaining job: declaration decides WHAT is held, the glob decides nothing may go
+  // undeclared. Without this, a module could escape the floor simply by being left out of the map.
+  const g = gateWith((d) => {
+    writeFileSync(join(d, 'lib', 'orphan.mjs'), 'export const x = 1\n')
+  })
+  assert.notEqual(g.rc, 0, g.out.slice(0, 300))
+  assert.match(g.out, /MISSING SUITE: lib\/orphan\.mjs/)
+})
+test('E11 a module declared OUTSIDE lib/ and bin/ IS held to the floor (Zen finding.41)', () => {
+  // The whole point of the root fix. A row for a path the old glob never scanned used to escape.
+  const g = gateWith((d) => {
+    writeFileSync(join(d, 'test', 'tiny.test.mjs'), 'console.log("SSL2-COUNT 7")\n')
+    writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+      MAP(`${ROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
+    writeFileSync(join(d, 'test', 'some-script.sh'), '#!/usr/bin/env bash\n')
+  })
+  assert.notEqual(g.rc, 0, g.out.slice(-500))
+  assert.match(g.out, /some-script\.sh.*has 7 tests, standard is 50.*BELOW FLOOR/s)
+})
+test('E12 and the floor for such a row uses the same MIN as everything else', () => {
+  const g = gateWith((d) => {
+    writeFileSync(join(d, 'test', 'tiny.test.mjs'), 'console.log("SSL2-COUNT 7")\n')
+    writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+      MAP(`${ROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
+    writeFileSync(join(d, 'test', 'some-script.sh'), '#!/usr/bin/env bash\n')
+  }, { SSL2_TEST_MIN: '5' })
+  // MIN clamps up to 50, so 7 is still below floor — a caller cannot lower the bar to admit it.
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /BELOW FLOOR/)
+})
+test('E13 EXPECTED_RED is an EXACT-token allowlist, not a substring match', () => {
+  // I verified `dverse.test.mjs` matched `adverse.test.mjs` under `grep -qF`. A failing probe with such
+  // a name would have been silently reclassified expected-red — merge-blocking but NOT failing — so an
+  // unlisted red probe could ride in on a listed one's name. A fuzzy match on an allowlist is a fail-open.
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'dverse.test.mjs'),
+    'console.log("SSL2-COUNT 1")\nprocess.exit(1)\n'))
+  assert.equal(g.rc, 1, g.out.slice(-400))
+  assert.match(g.out, /failing=1/)
+  assert.equal(/expected-red=1/.test(g.out), false, 'a substring name must not inherit the carve-out')
+})
+test('E14 a genuinely listed expected-red probe yields PASS-WITH-BLOCKERS (rc=2), not FAIL', () => {
+  // The carve-out must still work for what it is for, or the fix to E13 would be an over-tightening.
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'adverse.test.mjs'),
+    'console.log("SSL2-COUNT 3")\nconsole.log("DEFECTS=3")\nprocess.exit(1)\n'))
+  assert.equal(g.rc, 2, g.out.slice(-400))
+  assert.match(g.out, /EXPECTED-RED/)
+  assert.match(g.out, /MERGE IS BLOCKED/)
+})
+test('E15 a COUNTER CONTRADICTION fails the gate (probe claims defects while exiting 0)', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'liar.test.mjs'),
+    'console.log("SSL2-COUNT 1")\nconsole.log("DEFECTS=3")\n'))
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /COUNTER CONTRADICTION/)
+  assert.match(g.out, /counter-contradictions=1/)
+})
+test('E16 the reverse contradiction is also caught (DEFECTS=0 while failing)', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'liar2.test.mjs'),
+    'console.log("SSL2-COUNT 1")\nconsole.log("DEFECTS=0")\nprocess.exit(1)\n'))
+  assert.match(g.out, /counter-contradictions=1/)
+})
+test('E17 a nonexistent sha REFUSES rather than gating an empty extraction', () => {
+  // I hypothesised this was exploitable — `git archive | tar` checks only tar's status — and PROBED it
+  // instead of reporting it: tar rejects empty input, so the guard holds. Recorded as a verified
+  // NON-defect, and pinned so a future change to that pipeline cannot silently make it one.
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-badsha-'))
+  cpSync(FIXTURE, d, { recursive: true })
+  let rc = 0, out = ''
+  try {
+    out = execFileSync('bash', ['test/gate-from-sha.sh', 'deadbeefdeadbeef'],
+      { cwd: d, encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (e) { rc = typeof e.status === 'number' ? e.status : -1; out = `${e.stdout ?? ''}${e.stderr ?? ''}` }
+  assert.notEqual(rc, 0, 'a bad sha must never produce a green gate')
+  assert.match(out, /cannot extract/)
+})
+test('E18 the gate reports a total of 0 for no suites only by FAILING, never passing', () => {
+  const g = gateWith((d) => rmSync(join(d, 'test', 'widget.test.mjs')))
+  assert.notEqual(g.rc, 0, 'zero suites is not a clean run')
 })
 
 const total = passed + failed

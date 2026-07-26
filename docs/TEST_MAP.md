@@ -18,7 +18,7 @@ which is the staleness class this whole sprint has been chasing.
 | `bin/ssl2-run.mjs` | `test/frontdoor.test.mjs` | 142 | **THE FRONT DOOR.** What `just run-offline` / `just stack-demo` actually invoke, spawned as a real subprocess + structural invariants over every `runMission` call site. Was untested: the T50 walk covered `lib/` only, so the one file a user runs was held to nothing |
 | `bin/ssl2-explain.mjs` | `test/frontdoor.test.mjs` | 142 | Admission diagnostic — reports which gate a claim stops at, gate by gate. `explainAdmission` was written to unblock a verifier and then sat unreachable behind a required harness; this is its front door. Shares the frontdoor suite (declared, R8) |
 | `stacked-search-loom.js` | `test/workflow-conformance.test.mjs` | 86 | **THE WORKFLOW ENTRY POINT.** Runs in a sandbox with no module resolution, so it cannot import `lib/schemas.mjs` — the v2 contract is inlined and this suite asserts the copy matches the SSOT, that the PROMPT agrees with the schema, and that the void register is actually consumed. v1 shipped `dropped: array<string>` and nothing read it |
-| `test/gate-from-sha.sh` | `test/gate-config.test.mjs` | 33 | **THE GATE'S OWN CONFIG.** Vendored Zen finding.39: invalid/overlong/over-ceiling `SSL2_TEST_MIN` used to print a NOTE, fall back to the floor and EXIT 0 — a caller asking for a tighter bar got a green run at the loosest. Runs the REAL gate against a synthetic fixture repo, so it cannot recurse into the gate that runs it |
+| `test/gate-from-sha.sh` | `test/gate-config.test.mjs` | 51 | **THE GATE'S OWN CONFIG.** Vendored Zen finding.39: invalid/overlong/over-ceiling `SSL2_TEST_MIN` used to print a NOTE, fall back to the floor and EXIT 0 — a caller asking for a tighter bar got a green run at the loosest. Runs the REAL gate against a synthetic fixture repo, so it cannot recurse into the gate that runs it |
 | `lib/stack.mjs` | `test/stack.test.mjs` | 160 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
 | `lib/relevance.mjs` | `test/relevance.test.mjs` | 93 | AC-7 runtime relevance gate, 2-of-3 consensus, injected judges |
 | `lib/run.mjs` | `test/run.test.mjs` | 102 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it |
@@ -26,7 +26,7 @@ which is the staleness class this whole sprint has been chasing.
 | *(cross-version)* | `test/ac.mjs` | 4 GREEN | AC-0 discrimination harness (v1 vs v2), not unit coverage. 1 row is PROXY and excluded. |
 | *(adversarial)* | `test/adverse.test.mjs` | 19 rows | **Zen's probe, vendored.** Currently **0 defects / 19**. Merge-blocking per R16. |
 
-**Total: 718 module tests across 8 suites** (plus 8 vendored adversarial probe suites). Derived by `test/gate-from-sha.sh`, which gates a `git archive`
+**Total: derived, never typed.** Run `test/gate-from-sha.sh <sha>` — it prints `IN-COMMIT TOTAL` and now FAILS on any per-row drift. A hardcoded total here read "718 module tests across 8 suites" against an actual 1166 across 23: stale by 448 tests and 15 suites, because the drift check covers per-module rows and nothing covered this line. A number no mechanism derives is decoration.
 EXTRACTION of the commit — never the working tree.
 
 ## Why `test/crosslane.test.mjs` exists as its own suite
