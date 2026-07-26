@@ -1,0 +1,1060 @@
+/**
+ * SSL2 stacking tests — the composition contract under adversarial input.
+ *
+ * Run:  node test/stack.test.mjs      Exit: 0 = all pass, 1 = any failure.
+ * No framework, no dependencies. Fixture run directories are built in `os.tmpdir()` and removed on
+ * exit — nothing is ever written inside the repo.
+ *
+ * WHAT THIS SUITE IS TRYING TO CATCH
+ * ---------------------------------
+ * The failure mode of a stacking layer is not a crash, it is a LAUNDERED RESULT: a downstream run
+ * that reports `ok` on top of evidence that was incomplete, refused, or unattributable. That failure
+ * is invisible to a happy-path test, so the suite is built around three shapes:
+ *
+ * 1. STRUCTURAL assertions over `LAUNDERING_FORBIDDEN` / `OUTCOMES` — a behavioural test only covers
+ *    the fixtures someone thought of. If a fifth outcome is added to the enum tomorrow and no cap is
+ *    declared for it, `outcomes-coverage` fails immediately rather than silently admitting it.
+ * 2. REAL FILESYSTEM INTEGRATION — run directories are written to disk and consumed through
+ *    `openUpstream`, because AC-6 says "loom B runs to a receipt WITHOUT hand-editing A's output".
+ *    Passing object literals straight into the functions would prove nothing about that.
+ * 3. MULTI-HOP — degradation must not wash out with distance. A single-hop test cannot see the
+ *    laundering that matters most: A `partial` -> B -> C where B and C both have clean local gates.
+ */
+
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  FACT_SCHEMA,
+  LIMITS,
+  OUTCOMES,
+  PATTERNS,
+  STAGES,
+  TRUST_TIERS,
+  VOID_ENTRY_SCHEMA,
+  VOID_REASONS,
+  auditVoidEntryRules,
+} from '../lib/schemas.mjs'
+import { validate } from '../lib/validate.mjs'
+import {
+  FACT_KEYS,
+  STACK_STAGE,
+  LAUNDERING_FORBIDDEN,
+  NON_STACKABLE_OUTCOMES,
+  OUTCOME_SEVERITY,
+  PROVENANCE_KEYS,
+  STACKABLE_OUTCOMES,
+  STACK_VOID_REASONS,
+  canStack,
+  downstreamCandidate,
+  evidenceLedgerHash,
+  inheritFacts,
+  inheritOutcome,
+  openUpstream,
+  readRunDir,
+  stackProvenance,
+  verifyEvidenceLedger,
+  verifyFactAddress,
+  worseOutcome,
+} from '../lib/stack.mjs'
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+let passed = 0
+const failed = []
+let section = ''
+
+const describe = (name) => {
+  section = name
+  console.log(`\n── ${name} ${'─'.repeat(Math.max(0, 74 - name.length))}`)
+}
+
+function test(name, fn) {
+  try {
+    fn()
+    passed++
+    console.log(`  ok   ${name}`)
+  } catch (e) {
+    failed.push({ section, name, message: e.message })
+    console.log(`  FAIL ${name}\n         ${String(e.message).split('\n')[0]}`)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures — real run directories on disk
+// ---------------------------------------------------------------------------
+
+const ROOT = mkdtempSync(join(tmpdir(), 'ssl2-stack-'))
+process.on('exit', () => rmSync(ROOT, { recursive: true, force: true }))
+
+const sha256 = (s) => createHash('sha256').update(s).digest('hex')
+
+/** A pinned clock, so a void register's VOLATILE `observed_at` cannot make a test non-deterministic. */
+const CLOCK = () => '2026-07-26T09:30:00.000Z'
+
+/** Build a schema-shaped FACT with a genuine content address (DESIGN_V2 §2). */
+function mkFact(url, excerpt, text, trust_tier = 'primary') {
+  return {
+    fact_id: sha256(`${url}\n${excerpt}`).slice(0, 16),
+    text,
+    source_url: url,
+    excerpt,
+    content_sha256: sha256(`BODY-OF:${url}`),
+    fetched_at: '2026-07-26T09:00:00Z',
+    trust_tier,
+  }
+}
+
+/** Write a run directory. `factsRaw` bypasses serialisation so malformed ledgers can be forged. */
+function writeRun(name, { outcome, facts = [], receipt = {}, factsRaw, omitReceipt, omitFacts, receiptRaw } = {}) {
+  const dir = join(ROOT, name)
+  mkdirSync(dir, { recursive: true })
+  if (!omitReceipt) {
+    const body =
+      receiptRaw !== undefined
+        ? receiptRaw
+        : JSON.stringify(
+            {
+              run_id: `run-${name}`,
+              mission: `fixture ${name}`,
+              outcome,
+              evidence_sha256: evidenceLedgerHash(facts),
+              ledger: 'unreachable:offline',
+              lev3: 'pattern',
+              ...receipt,
+            },
+            null,
+            2,
+          )
+    writeFileSync(join(dir, 'receipt.json'), body)
+  }
+  if (!omitFacts) {
+    writeFileSync(
+      join(dir, 'facts.jsonl'),
+      factsRaw !== undefined ? factsRaw : facts.map((f) => JSON.stringify(f)).join('\n') + (facts.length ? '\n' : ''),
+    )
+  }
+  return dir
+}
+
+/**
+ * A minimal downstream loom, used as the integration driver.
+ *
+ * It writes a receipt ONLY if the gate admitted the upstream AND `inheritOutcome` said start — which
+ * is what lets a test assert "a refused upstream produces no receipt at all", rather than the much
+ * weaker "the receipt it produced was not ok".
+ */
+function runDownstream(upstreamDir, { name, gates = [true], ownFacts = [] }) {
+  const dir = join(ROOT, name)
+  const up = openUpstream(upstreamDir)
+  if (!up.ok) return { started: false, dir, refusal: up }
+  const decision = inheritOutcome(up.upstream_outcome, gates)
+  if (!decision.start) return { started: false, dir, refusal: decision, provenance: up.provenance }
+
+  const facts = [...up.facts, ...ownFacts]
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'facts.jsonl'), facts.map((f) => JSON.stringify(f)).join('\n') + '\n')
+  writeFileSync(
+    join(dir, 'receipt.json'),
+    JSON.stringify(
+      {
+        run_id: `run-${name}`,
+        outcome: decision.outcome,
+        evidence_sha256: evidenceLedgerHash(facts),
+        stacked_from: up.provenance,
+        inherited_cap: decision.cap,
+        capped: decision.capped,
+        void_register: up.voided,
+      },
+      null,
+      2,
+    ),
+  )
+  return { started: true, dir, decision, provenance: up.provenance, facts, upstream: up }
+}
+
+const F1 = mkFact('https://a.example/doc', 'the loom refuses on unresolvable citations', 'fail-closed on citations')
+const F2 = mkFact('https://b.example/spec', 'outcome is a closed enum of four values', 'outcome enum is closed')
+const TEN = Array.from({ length: 10 }, (_, i) =>
+  mkFact(`https://src${i}.example/p${i}`, `verbatim span number ${i} — kept byte-for-byte`, `claim ${i}`),
+)
+
+// ---------------------------------------------------------------------------
+describe('readRunDir — happy path and ledger parsing')
+
+test('valid run dir yields receipt + facts and no error', () => {
+  const dir = writeRun('ok-basic', { outcome: 'ok', facts: [F1, F2] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, undefined)
+  assert.equal(r.receipt.outcome, 'ok')
+  assert.equal(r.facts.length, 2)
+  assert.equal(r.dir, dir)
+})
+
+test('facts are returned in file order', () => {
+  const r = readRunDir(join(ROOT, 'ok-basic'))
+  assert.deepEqual(
+    r.facts.map((f) => f.fact_id),
+    [F1.fact_id, F2.fact_id],
+  )
+})
+
+test('blank lines and a trailing newline in facts.jsonl are tolerated', () => {
+  const dir = writeRun('ok-blanks', {
+    outcome: 'ok',
+    factsRaw: `\n${JSON.stringify(F1)}\n\n   \n${JSON.stringify(F2)}\n\n`,
+  })
+  const r = readRunDir(dir)
+  assert.equal(r.error, undefined)
+  assert.equal(r.facts.length, 2)
+})
+
+test('empty facts.jsonl is resolvable and yields an empty ledger', () => {
+  const dir = writeRun('ok-emptyledger', { outcome: 'ok', facts: [] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, undefined)
+  assert.deepEqual(r.facts, [])
+})
+
+test('a fact carrying unknown extra fields is read verbatim (readRunDir parses, it does not validate)', () => {
+  const dir = writeRun('ok-extrafield', { outcome: 'ok', facts: [{ ...F1, cluster: 'c1' }] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, undefined)
+  assert.equal(r.facts[0].cluster, 'c1')
+})
+
+// ---------------------------------------------------------------------------
+describe('readRunDir — adversarial corpus (every path returns a structured error, never throws)')
+
+test('missing directory → E_NO_RUN_DIR', () => {
+  const r = readRunDir(join(ROOT, 'does-not-exist'))
+  assert.equal(r.error, 'E_NO_RUN_DIR')
+  assert.match(r.reason, /ENOENT/)
+})
+
+test('a file where a directory was expected → E_NOT_A_DIR', () => {
+  const p = join(ROOT, 'a-file')
+  writeFileSync(p, 'not a dir')
+  assert.equal(readRunDir(p).error, 'E_NOT_A_DIR')
+})
+
+test('empty directory → E_NO_RECEIPT', () => {
+  const dir = join(ROOT, 'empty-dir')
+  mkdirSync(dir, { recursive: true })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_NO_RECEIPT')
+  assert.match(r.reason, /receipt\.json/)
+})
+
+test('receipt present but no facts.jsonl → E_NO_FACTS (ledger unresolvable)', () => {
+  const dir = writeRun('no-facts', { outcome: 'ok', omitFacts: true })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_NO_FACTS')
+  assert.match(r.reason, /unresolvable/)
+})
+
+test('malformed receipt JSON → E_RECEIPT_MALFORMED, no throw', () => {
+  const dir = writeRun('bad-receipt', { receiptRaw: '{"outcome": "ok", ', facts: [F1] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_RECEIPT_MALFORMED')
+})
+
+test('receipt that is valid JSON but an ARRAY → E_RECEIPT_NOT_OBJECT', () => {
+  const dir = writeRun('receipt-array', { receiptRaw: '[{"outcome":"ok"}]', facts: [F1] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_RECEIPT_NOT_OBJECT')
+  assert.match(r.reason, /got array/)
+})
+
+test('receipt that is valid JSON but a string → E_RECEIPT_NOT_OBJECT', () => {
+  const dir = writeRun('receipt-string', { receiptRaw: '"ok"', facts: [F1] })
+  assert.equal(readRunDir(dir).error, 'E_RECEIPT_NOT_OBJECT')
+})
+
+test('receipt that is valid JSON null → E_RECEIPT_NOT_OBJECT', () => {
+  const dir = writeRun('receipt-null', { receiptRaw: 'null', facts: [F1] })
+  assert.equal(readRunDir(dir).error, 'E_RECEIPT_NOT_OBJECT')
+})
+
+test('facts.jsonl truncated mid-line → E_FACTS_MALFORMED naming the exact line', () => {
+  const dir = writeRun('trunc-facts', {
+    outcome: 'ok',
+    factsRaw: `${JSON.stringify(F1)}\n{"fact_id":"deadbeef","exce`,
+  })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_FACTS_MALFORMED')
+  assert.match(r.reason, /line 2/)
+})
+
+test('facts.jsonl line that is a JSON array → E_FACTS_MALFORMED', () => {
+  const dir = writeRun('facts-array-line', { outcome: 'ok', factsRaw: `[${JSON.stringify(F1)}]\n` })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_FACTS_MALFORMED')
+  assert.match(r.reason, /got array/)
+})
+
+test('duplicate fact_id with IDENTICAL content is not a read error (append-only re-emission)', () => {
+  const dir = writeRun('dup-identical', { outcome: 'ok', facts: [F1, F1, F2] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, undefined)
+  assert.equal(r.facts.length, 3)
+})
+
+test('duplicate fact_id bound to DIFFERENT content → E_FACTS_CONFLICT naming the prior line', () => {
+  const impostor = { ...F2, fact_id: F1.fact_id }
+  const dir = writeRun('dup-conflict', { outcome: 'ok', facts: [F1, impostor] })
+  const r = readRunDir(dir)
+  assert.equal(r.error, 'E_FACTS_CONFLICT')
+  assert.match(r.reason, /line 1/)
+  assert.match(r.reason, /ambiguous/)
+})
+
+test('non-string dir arguments → E_BAD_ARG and never a throw', () => {
+  for (const bad of [null, undefined, 42, {}, [], '']) {
+    const r = readRunDir(bad)
+    assert.equal(r.error, 'E_BAD_ARG', `input ${JSON.stringify(bad ?? null)}`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+describe('canStack — the admission gate, fail-closed in four directions')
+
+test('outcome ok is stackable', () => {
+  const g = canStack({ outcome: 'ok' })
+  assert.equal(g.ok, true)
+  assert.equal(g.cap, 'ok')
+})
+
+test('outcome partial is stackable but the reason names the cap', () => {
+  const g = canStack({ outcome: 'partial' })
+  assert.equal(g.ok, true)
+  assert.equal(g.cap, 'partial')
+  assert.match(g.reason, /no cleaner than "partial"/)
+})
+
+test('outcome refused is NOT stackable and exposes its cap', () => {
+  const g = canStack({ outcome: 'refused' })
+  assert.equal(g.ok, false)
+  assert.equal(g.cap, 'refused')
+  assert.match(g.reason, /E_NOT_STACKABLE/)
+})
+
+test('outcome degraded is NOT stackable', () => {
+  const g = canStack({ outcome: 'degraded' })
+  assert.equal(g.ok, false)
+  assert.match(g.reason, /E_NOT_STACKABLE/)
+})
+
+test('missing outcome → E_NO_OUTCOME (absence is never read as health)', () => {
+  assert.match(canStack({ run_id: 'x' }).reason, /E_NO_OUTCOME/)
+})
+
+test('outcome "OK" (wrong case) is refused — the enum is case-sensitive', () => {
+  const g = canStack({ outcome: 'OK' })
+  assert.equal(g.ok, false)
+  assert.match(g.reason, /E_UNKNOWN_OUTCOME/)
+})
+
+test('foreign vocabulary ("success") is refused rather than guessed', () => {
+  assert.match(canStack({ outcome: 'success' }).reason, /E_UNKNOWN_OUTCOME/)
+})
+
+test('non-object receipts (null, array, string, number) → E_RECEIPT_INVALID, no throw', () => {
+  for (const bad of [null, undefined, [], 'ok', 7]) {
+    const g = canStack(bad)
+    assert.equal(g.ok, false)
+    assert.match(g.reason, /E_RECEIPT_INVALID/)
+  }
+})
+
+test('every OUTCOMES value gets a decision from canStack (no unhandled enum member)', () => {
+  for (const o of OUTCOMES) {
+    const g = canStack({ outcome: o })
+    assert.equal(typeof g.ok, 'boolean', o)
+    assert.equal(g.ok, STACKABLE_OUTCOMES.includes(o), o)
+  }
+})
+
+// ---------------------------------------------------------------------------
+describe('inheritFacts — provenance survives, and only trust_tier changes')
+
+test('every inherited fact is tagged trust_tier: inherited', () => {
+  const { facts } = inheritFacts({ facts: [F1, F2] })
+  assert.equal(facts.length, 2)
+  for (const f of facts) assert.equal(f.trust_tier, 'inherited')
+})
+
+test('all four PROVENANCE_KEYS are byte-identical to upstream', () => {
+  const { facts } = inheritFacts({ facts: TEN })
+  facts.forEach((f, i) => {
+    for (const k of PROVENANCE_KEYS) assert.equal(f[k], TEN[i][k], `${k} drifted on fact ${i}`)
+  })
+})
+
+test('fact_id is NOT re-hashed even though trust_tier changed', () => {
+  const { facts } = inheritFacts({ facts: [F1] })
+  assert.equal(facts[0].fact_id, F1.fact_id)
+  assert.equal(facts[0].fact_id, sha256(`${F1.source_url}\n${F1.excerpt}`).slice(0, 16))
+})
+
+test('non-provenance fields (text, fetched_at) also survive verbatim', () => {
+  const { facts } = inheritFacts({ facts: [F1] })
+  assert.equal(facts[0].text, F1.text)
+  assert.equal(facts[0].fetched_at, F1.fetched_at)
+})
+
+test('exactly one field differs from upstream: trust_tier', () => {
+  const { facts } = inheritFacts({ facts: [F1] })
+  const diff = Object.keys(F1).filter((k) => facts[0][k] !== F1[k])
+  assert.deepEqual(diff, ['trust_tier'])
+})
+
+test('the upstream fact objects are not mutated', () => {
+  const before = JSON.stringify(F1)
+  inheritFacts({ facts: [F1] })
+  assert.equal(F1.trust_tier, 'primary')
+  assert.equal(JSON.stringify(F1), before)
+})
+
+test('no field is added that FACT_SCHEMA (additionalProperties:false) would reject', () => {
+  const { facts } = inheritFacts({ facts: [F1] })
+  const extra = Object.keys(facts[0]).filter((k) => !FACT_KEYS.includes(k))
+  assert.deepEqual(extra, [], 'inherited fact smuggled a field the schema forbids')
+  assert.deepEqual(FACT_KEYS, Object.keys(FACT_SCHEMA.properties))
+})
+
+test('inheriting an already-inherited ledger is idempotent (multi-hop safety)', () => {
+  const once = inheritFacts({ facts: [F1, F2] }).facts
+  const twice = inheritFacts({ facts: once }).facts
+  assert.deepEqual(twice, once)
+})
+
+test('a bare fact array is accepted as well as a readRunDir result', () => {
+  assert.equal(inheritFacts([F1]).facts.length, 1)
+})
+
+test('non-object / non-array upstream → E_BAD_UPSTREAM', () => {
+  for (const bad of [null, undefined, 'facts', 3, { receipt: {} }]) {
+    assert.equal(inheritFacts(bad).error, 'E_BAD_UPSTREAM', JSON.stringify(bad ?? null))
+  }
+})
+
+test('a fact missing provenance is VOIDED, not silently dropped, and the rest still inherit', () => {
+  const noExcerpt = { ...F2, excerpt: undefined }
+  const r = inheritFacts([F1, noExcerpt])
+  assert.equal(r.facts.length, 1)
+  assert.equal(r.voided.length, 1)
+  assert.equal(r.voided[0].reason, 'low_trust')
+  assert.equal(r.voided[0].stage, 'stack')
+  assert.match(r.notes[0], /missing provenance excerpt/)
+})
+
+test('void entries VALIDATE against the live VOID_ENTRY_SCHEMA (not against a local idea of one)', () => {
+  const r = inheritFacts([{ ...F1, content_sha256: undefined }], { now: CLOCK })
+  assert.equal(r.voided.length, 1)
+  const v = validate(VOID_ENTRY_SCHEMA, r.voided[0])
+  assert.deepEqual(v.errors, [])
+  for (const req of VOID_ENTRY_SCHEMA.required) assert.ok(req in r.voided[0], `void entry missing ${req}`)
+  assert.ok(VOID_REASONS.includes(r.voided[0].reason))
+  assert.ok(STACK_VOID_REASONS.includes(r.voided[0].reason))
+})
+
+test('a fabricated void satisfies auditVoidEntryRules (the conditional the schema cannot express)', () => {
+  const forged = { ...F1, fact_id: '0'.repeat(16) }
+  const r = inheritFacts([forged], { verifyAddress: true, now: CLOCK })
+  assert.equal(r.voided[0].reason, 'fabricated')
+  assert.ok(r.voided[0].claim, 'a fabricated void must name the claim it came from')
+  assert.deepEqual(auditVoidEntryRules(r.voided[0]), [])
+  assert.deepEqual(validate(VOID_ENTRY_SCHEMA, r.voided[0]).errors, [])
+})
+
+test('every void is dated (observed_at REQUIRED) and the clock is injectable for reproducibility', () => {
+  const pinned = inheritFacts([{ ...F1, excerpt: undefined }], { now: CLOCK })
+  assert.equal(pinned.voided[0].observed_at, '2026-07-26T09:30:00.000Z')
+  const live = inheritFacts([{ ...F1, excerpt: undefined }])
+  assert.match(live.voided[0].observed_at, /^\d{4}-\d{2}-\d{2}T/)
+})
+
+test('a void entry always carries an identity (schema anyOf: fact_id OR source_url)', () => {
+  const r = inheritFacts([{ ...F1, excerpt: undefined }, { source_url: 'https://only-url.example' }], { now: CLOCK })
+  assert.equal(r.voided.length, 2)
+  for (const v of r.voided) {
+    assert.ok(v.fact_id !== undefined || v.source_url !== undefined, 'void entry identifies nothing')
+    assert.deepEqual(validate(VOID_ENTRY_SCHEMA, v).errors, [])
+  }
+})
+
+test('an entry identifying NOTHING fails the stack closed instead of emitting an unauditable void', () => {
+  const r = inheritFacts(['not-a-fact'], { now: CLOCK })
+  assert.equal(r.error, 'E_UNIDENTIFIABLE_ENTRY')
+  assert.match(r.reason, /unauditable/)
+  assert.equal(inheritFacts([{ text: 'no identity at all' }], { now: CLOCK }).error, 'E_UNIDENTIFIABLE_ENTRY')
+})
+
+test('a non-hex fact_id is not used as identity (PATTERNS.FACT_ID) — source_url carries it instead', () => {
+  const r = inheritFacts([{ ...F1, fact_id: 'NOT-HEX', excerpt: undefined }], { now: CLOCK })
+  assert.equal(r.voided[0].fact_id, undefined)
+  assert.equal(r.voided[0].source_url, F1.source_url)
+  assert.deepEqual(validate(VOID_ENTRY_SCHEMA, r.voided[0]).errors, [])
+})
+
+test('an over-long claim is clipped to LIMITS.TEXT so the entry stays schema-valid', () => {
+  const huge = { ...F1, text: 'x'.repeat(LIMITS.TEXT + 500), content_sha256: undefined }
+  const r = inheritFacts([huge], { now: CLOCK })
+  assert.equal(r.voided[0].claim.length, LIMITS.TEXT)
+  assert.deepEqual(validate(VOID_ENTRY_SCHEMA, r.voided[0]).errors, [])
+})
+
+test('STACK_STAGE is a member of the closed STAGES enum', () => {
+  assert.ok(STAGES.includes(STACK_STAGE), `${STACK_STAGE} is not a declared stage`)
+})
+
+test('inherited facts still VALIDATE against FACT_SCHEMA (re-tagging keeps them contract-legal)', () => {
+  const { facts } = inheritFacts({ facts: TEN })
+  assert.equal(facts.length, 10)
+  for (const f of facts) assert.deepEqual(validate(FACT_SCHEMA, f).errors, [])
+})
+
+test('the inherited trust tier is a member of the closed TRUST_TIERS enum', () => {
+  assert.ok(TRUST_TIERS.includes('inherited'))
+  assert.equal(inheritFacts([F1]).facts[0].trust_tier, 'inherited')
+})
+
+test('a duplicate id with identical content is collapsed and the collapse is recorded', () => {
+  const r = inheritFacts([F1, F1, F2])
+  assert.equal(r.facts.length, 2)
+  assert.equal(r.voided.length, 0)
+  assert.equal(r.notes.length, 1)
+  assert.match(r.notes[0], /collapsed/)
+})
+
+test('a duplicate id rebound to different content is voided as contradicted', () => {
+  const r = inheritFacts([F1, { ...F2, fact_id: F1.fact_id }])
+  assert.equal(r.facts.length, 1)
+  assert.equal(r.voided[0].reason, 'contradicted')
+})
+
+test('by default a fact whose id does not address its content is still inherited (documented tolerance)', () => {
+  const forged = { ...F1, fact_id: '0000000000000000' }
+  const r = inheritFacts([forged])
+  assert.equal(r.facts.length, 1)
+  assert.equal(r.facts[0].fact_id, '0000000000000000')
+})
+
+test('with verifyAddress:true the same forged fact is voided as fabricated', () => {
+  const forged = { ...F1, fact_id: '0000000000000000' }
+  const r = inheritFacts([forged, F2], { verifyAddress: true })
+  assert.equal(r.facts.length, 1)
+  assert.equal(r.facts[0].fact_id, F2.fact_id)
+  assert.equal(r.voided[0].reason, 'fabricated')
+  assert.match(r.notes[0], /does not address its own/)
+})
+
+test('verifyAddress:true accepts a whitespace-collapsed excerpt variant (declared tolerance)', () => {
+  const url = 'https://ws.example/x'
+  const excerpt = 'two   spaced\nwords'
+  const f = {
+    ...mkFact(url, excerpt, 'ws claim'),
+    fact_id: sha256(`${url}\n${excerpt.replace(/\s+/g, ' ').trim()}`).slice(0, 16),
+  }
+  const r = inheritFacts([f], { verifyAddress: true })
+  assert.equal(r.facts.length, 1, 'normalised-excerpt address was rejected')
+})
+
+test('an empty ledger inherits to an empty ledger with no voids', () => {
+  const r = inheritFacts([])
+  assert.deepEqual(r.facts, [])
+  assert.deepEqual(r.voided, [])
+})
+
+// ---------------------------------------------------------------------------
+describe('stackProvenance — what the downstream receipt must cite (AC-6)')
+
+test('returns exactly {run_id, evidence_sha256}', () => {
+  const p = stackProvenance({ run_id: 'A', evidence_sha256: 'abc', mission: 'noise', outcome: 'ok' })
+  assert.deepEqual(Object.keys(p).sort(), ['evidence_sha256', 'run_id'])
+  assert.equal(p.run_id, 'A')
+  assert.equal(p.evidence_sha256, 'abc')
+})
+
+test('accepts a readRunDir result as well as a bare receipt', () => {
+  const dir = writeRun('prov-run', { outcome: 'ok', facts: [F1] })
+  const p = stackProvenance(readRunDir(dir))
+  assert.equal(p.run_id, 'run-prov-run')
+  assert.equal(p.evidence_sha256, evidenceLedgerHash([F1]))
+})
+
+test('falls back to a nested stable core (AC-5 hashed-core / volatile-envelope split)', () => {
+  const p = stackProvenance({ core: { run_id: 'C', evidence_sha256: 'deadbeef' } })
+  assert.deepEqual(p, { run_id: 'C', evidence_sha256: 'deadbeef' })
+})
+
+test('a top-level value wins over the nested core', () => {
+  const p = stackProvenance({ run_id: 'top', evidence_sha256: 'top-sha', core: { run_id: 'nested' } })
+  assert.equal(p.run_id, 'top')
+})
+
+test('missing run_id → E_NO_RUN_ID (never synthesised)', () => {
+  assert.equal(stackProvenance({ evidence_sha256: 'abc' }).error, 'E_NO_RUN_ID')
+})
+
+test('missing evidence_sha256 → E_NO_EVIDENCE_SHA (a fabricated citation is worse than a refusal)', () => {
+  assert.equal(stackProvenance({ run_id: 'A' }).error, 'E_NO_EVIDENCE_SHA')
+})
+
+test('empty-string provenance values are treated as absent', () => {
+  assert.equal(stackProvenance({ run_id: '', evidence_sha256: 'abc' }).error, 'E_NO_RUN_ID')
+})
+
+test('non-object upstream → E_BAD_UPSTREAM, no throw', () => {
+  for (const bad of [null, undefined, 'A', []]) assert.equal(stackProvenance(bad).error, 'E_BAD_UPSTREAM')
+})
+
+// ---------------------------------------------------------------------------
+describe('LAUNDERING_FORBIDDEN — the structural anti-laundering assertions')
+
+test('the map is frozen and cannot be widened at runtime', () => {
+  assert.equal(Object.isFrozen(LAUNDERING_FORBIDDEN), true)
+  assert.throws(() => {
+    LAUNDERING_FORBIDDEN.partial = 'ok'
+  }, TypeError)
+  assert.equal(LAUNDERING_FORBIDDEN.partial, 'partial')
+})
+
+test('outcomes-coverage: the map has a key for EVERY value in the OUTCOMES enum', () => {
+  assert.deepEqual([...Object.keys(LAUNDERING_FORBIDDEN)].sort(), [...OUTCOMES].sort())
+})
+
+test('no key maps outside the OUTCOMES enum', () => {
+  for (const v of Object.values(LAUNDERING_FORBIDDEN)) assert.ok(OUTCOMES.includes(v), `${v} escapes the enum`)
+})
+
+test('STRUCTURAL: no upstream outcome admits a CLEANER downstream outcome', () => {
+  for (const u of OUTCOMES) {
+    const cap = LAUNDERING_FORBIDDEN[u]
+    assert.ok(
+      OUTCOME_SEVERITY[cap] >= OUTCOME_SEVERITY[u],
+      `${u} -> ${cap} would launder (severity ${OUTCOME_SEVERITY[cap]} < ${OUTCOME_SEVERITY[u]})`,
+    )
+  }
+})
+
+test('STRUCTURAL: only ok maps to ok — nothing degraded can be cleaned to ok', () => {
+  for (const u of OUTCOMES) {
+    if (LAUNDERING_FORBIDDEN[u] === 'ok') assert.equal(u, 'ok')
+  }
+})
+
+test('OUTCOME_SEVERITY ranks every enum value with a distinct rank (a total order)', () => {
+  const ranks = OUTCOMES.map((o) => OUTCOME_SEVERITY[o])
+  for (const r of ranks) assert.equal(typeof r, 'number')
+  assert.equal(new Set(ranks).size, OUTCOMES.length)
+})
+
+test('STACKABLE and NON_STACKABLE partition OUTCOMES exactly', () => {
+  assert.deepEqual([...STACKABLE_OUTCOMES, ...NON_STACKABLE_OUTCOMES].sort(), [...OUTCOMES].sort())
+  assert.equal(STACKABLE_OUTCOMES.some((o) => NON_STACKABLE_OUTCOMES.includes(o)), false)
+})
+
+test('the only stackable outcomes are ok and partial (DESIGN_V2 §6 verbatim)', () => {
+  assert.deepEqual([...STACKABLE_OUTCOMES], ['ok', 'partial'])
+})
+
+test('worseOutcome is total over the enum and fails closed on unknowns', () => {
+  for (const a of OUTCOMES) {
+    for (const b of OUTCOMES) {
+      const w = worseOutcome(a, b)
+      assert.ok(OUTCOME_SEVERITY[w] >= Math.max(OUTCOME_SEVERITY[a], OUTCOME_SEVERITY[b]))
+    }
+  }
+  assert.equal(worseOutcome('ok', 'nonsense'), 'refused')
+})
+
+// ---------------------------------------------------------------------------
+describe('inheritOutcome — the gate itself')
+
+test('ok upstream + all gates green → ok, started, not capped', () => {
+  const d = inheritOutcome('ok', [true, true])
+  assert.equal(d.start, true)
+  assert.equal(d.outcome, 'ok')
+  assert.equal(d.capped, false)
+})
+
+test('partial upstream + all gates green → partial, and capped is FLAGGED', () => {
+  const d = inheritOutcome('partial', [true, true, true])
+  assert.equal(d.start, true)
+  assert.equal(d.outcome, 'partial')
+  assert.equal(d.downstream_candidate, 'ok')
+  assert.equal(d.capped, true)
+  assert.match(d.reason, /caps it at "partial"/)
+})
+
+test('partial upstream can NEVER emit ok, whatever the gates say', () => {
+  for (const gates of [[true], [], undefined, null, 'ok', { a: true, b: true }]) {
+    assert.notEqual(inheritOutcome('partial', gates).outcome, 'ok')
+  }
+})
+
+test('partial upstream + a failing gate stays partial (cap and candidate agree)', () => {
+  const d = inheritOutcome('partial', [true, false])
+  assert.equal(d.outcome, 'partial')
+  assert.equal(d.capped, false)
+})
+
+test('a fatal downstream gate lands WORSE than the cap (the cap is a floor, not a ceiling)', () => {
+  const d = inheritOutcome('partial', [{ passed: false, fatal: true }])
+  assert.equal(d.outcome, 'refused')
+})
+
+test('refused upstream → downstream refuses to START', () => {
+  const d = inheritOutcome('refused', [true])
+  assert.equal(d.start, false)
+  assert.equal(d.outcome, 'refused')
+  assert.match(d.reason, /not stackable/)
+})
+
+test('degraded upstream → downstream refuses to START', () => {
+  const d = inheritOutcome('degraded', [true])
+  assert.equal(d.start, false)
+  assert.equal(d.outcome, 'degraded')
+})
+
+test('an unknown upstream outcome fails closed to refused', () => {
+  for (const bad of ['OK', 'success', '', null, undefined, 7, {}]) {
+    const d = inheritOutcome(bad, [true])
+    assert.equal(d.start, false, JSON.stringify(bad ?? null))
+    assert.equal(d.outcome, 'refused')
+    assert.match(d.reason, /E_UNKNOWN_UPSTREAM_OUTCOME/)
+  }
+})
+
+test('a pre-computed outcome string is honoured as the downstream candidate', () => {
+  assert.equal(inheritOutcome('ok', 'partial').outcome, 'partial')
+  assert.equal(inheritOutcome('ok', 'degraded').outcome, 'degraded')
+})
+
+test('a named gate map (object of booleans) is reduced correctly', () => {
+  assert.equal(inheritOutcome('ok', { fetch: true, verify: true }).outcome, 'ok')
+  assert.equal(inheritOutcome('ok', { fetch: true, verify: false }).outcome, 'partial')
+})
+
+test('gate objects using passed / ok / pass are all accepted', () => {
+  assert.equal(inheritOutcome('ok', [{ passed: true }, { ok: true }, { pass: true }]).outcome, 'ok')
+  assert.equal(inheritOutcome('ok', [{ passed: true }, { ok: false }]).outcome, 'partial')
+})
+
+test('no declared gates means nothing failed → candidate ok (cap still applies)', () => {
+  assert.equal(inheritOutcome('ok', undefined).outcome, 'ok')
+  assert.equal(inheritOutcome('partial', undefined).outcome, 'partial')
+})
+
+test('an unrecognised gate shape fails closed to refused instead of being coerced to pass', () => {
+  for (const bad of [[42], [{ nope: 1 }], ['GREEN'], [null]]) {
+    const d = inheritOutcome('ok', bad)
+    assert.equal(d.start, false, JSON.stringify(bad))
+    assert.equal(d.outcome, 'refused')
+    assert.match(d.reason, /E_BAD_GATE/)
+  }
+})
+
+test('downstreamCandidate reports gate errors structurally rather than throwing', () => {
+  assert.equal(downstreamCandidate(['GREEN']).error, 'E_BAD_GATE')
+  assert.equal(downstreamCandidate({ outcome: 'partial' }).outcome, 'partial')
+  assert.equal(downstreamCandidate([]).outcome, 'ok')
+})
+
+test('EXHAUSTIVE: for every upstream outcome with perfect gates, the result is never cleaner', () => {
+  for (const u of OUTCOMES) {
+    const d = inheritOutcome(u, [true, true])
+    assert.ok(
+      OUTCOME_SEVERITY[d.outcome] >= OUTCOME_SEVERITY[u],
+      `upstream ${u} laundered into ${d.outcome} despite green gates`,
+    )
+  }
+})
+
+test('EXHAUSTIVE: every non-stackable upstream outcome blocks the start', () => {
+  for (const u of NON_STACKABLE_OUTCOMES) assert.equal(inheritOutcome(u, [true]).start, false, u)
+})
+
+test('the decision always names its upstream and cap (a receipt writer cannot omit them by accident)', () => {
+  const d = inheritOutcome('partial', [true])
+  assert.equal(d.upstream, 'partial')
+  assert.equal(d.cap, 'partial')
+  assert.equal(typeof d.reason, 'string')
+})
+
+// ---------------------------------------------------------------------------
+describe('evidence-ledger and content-address helpers (advisory)')
+
+test('evidenceLedgerHash is order-independent', () => {
+  assert.equal(evidenceLedgerHash([F1, F2]), evidenceLedgerHash([F2, F1]))
+})
+
+test('evidenceLedgerHash de-duplicates ids', () => {
+  assert.equal(evidenceLedgerHash([F1, F1, F2]), evidenceLedgerHash([F1, F2]))
+})
+
+test('evidenceLedgerHash matches the DESIGN_V2 §3 algorithm expressed independently', () => {
+  const expected = sha256([F1.fact_id, F2.fact_id].sort().join('\n'))
+  assert.equal(evidenceLedgerHash([F1, F2]), expected)
+})
+
+test('evidenceLedgerHash changes when the fact set changes', () => {
+  assert.notEqual(evidenceLedgerHash([F1]), evidenceLedgerHash([F1, F2]))
+})
+
+test('verifyEvidenceLedger confirms a matching declaration and flags a tampered one', () => {
+  const good = verifyEvidenceLedger({ evidence_sha256: evidenceLedgerHash([F1]) }, [F1])
+  assert.equal(good.ok, true)
+  const bad = verifyEvidenceLedger({ evidence_sha256: 'f'.repeat(64) }, [F1])
+  assert.equal(bad.ok, false)
+  assert.match(bad.reason, /disagree/)
+  assert.equal(verifyEvidenceLedger({}, [F1]).ok, false)
+})
+
+test('verifyFactAddress accepts a genuine content address and rejects a forged one', () => {
+  assert.equal(verifyFactAddress(F1).ok, true)
+  const forged = verifyFactAddress({ ...F1, fact_id: 'a'.repeat(16) })
+  assert.equal(forged.ok, false)
+  assert.match(forged.reason, /does not address/)
+})
+
+test('verifyFactAddress names a non-address-shaped id and never throws on junk', () => {
+  assert.match(verifyFactAddress({ ...F1, fact_id: 'abc' }).reason, new RegExp('does not match'))
+  assert.equal(verifyFactAddress(null).ok, false)
+  assert.equal(verifyFactAddress({ fact_id: 'x' }).ok, false)
+  assert.equal(verifyFactAddress({ ...F1, fact_id: F1.fact_id.toUpperCase() }).ok, false, 'uppercase hex is not schema-shaped')
+})
+
+test('verifyFactAddress REJECTS the full 64-char digest because PATTERNS.FACT_ID forbids it', () => {
+  const full = { ...F1, fact_id: sha256(`${F1.source_url}\n${F1.excerpt}`) }
+  const r = verifyFactAddress(full)
+  assert.equal(r.ok, false)
+  assert.match(r.reason, new RegExp('does not match'))
+  assert.equal(new RegExp(PATTERNS.FACT_ID).test(full.fact_id), false)
+})
+
+// ---------------------------------------------------------------------------
+describe('INTEGRATION — real run directories, consumed from disk')
+
+test('openUpstream reads an ok run and returns inherited facts + provenance', () => {
+  const dir = writeRun('int-ok', { outcome: 'ok', facts: [F1, F2] })
+  const up = openUpstream(dir)
+  assert.equal(up.ok, true)
+  assert.equal(up.upstream_outcome, 'ok')
+  assert.equal(up.cap, 'ok')
+  assert.equal(up.facts.length, 2)
+  assert.equal(up.facts[0].trust_tier, 'inherited')
+  assert.equal(up.provenance.run_id, 'run-int-ok')
+  assert.equal(up.provenance.evidence_sha256, evidenceLedgerHash([F1, F2]))
+  assert.equal(up.ledger_check.ok, true)
+})
+
+test('openUpstream on a refused run leaks NO facts at all', () => {
+  const dir = writeRun('int-refused', { outcome: 'refused', facts: [F1, F2] })
+  const up = openUpstream(dir)
+  assert.equal(up.ok, false)
+  assert.equal(up.error, 'E_NOT_STACKABLE')
+  assert.equal('facts' in up, false, 'a refused upstream leaked evidence downstream')
+  assert.equal(up.upstream_outcome, 'refused')
+})
+
+test('openUpstream propagates a read error rather than a bare exception', () => {
+  const dir = writeRun('int-nofacts', { outcome: 'ok', omitFacts: true })
+  const up = openUpstream(dir)
+  assert.equal(up.ok, false)
+  assert.equal(up.error, 'E_NO_FACTS')
+})
+
+test('openUpstream refuses a run whose receipt cannot cite provenance', () => {
+  const dir = writeRun('int-noprov', { outcome: 'ok', facts: [F1], receipt: { run_id: undefined } })
+  const up = openUpstream(dir)
+  assert.equal(up.ok, false)
+  assert.equal(up.error, 'E_NO_RUN_ID')
+})
+
+test('a SYMLINKED run directory is consumed identically to the real one', () => {
+  const real = writeRun('int-symtarget', { outcome: 'ok', facts: [F1] })
+  const link = join(ROOT, 'int-symlink')
+  symlinkSync(real, link, 'dir')
+  const a = openUpstream(real)
+  const b = openUpstream(link)
+  assert.equal(b.ok, true)
+  assert.deepEqual(b.facts, a.facts)
+  assert.deepEqual(b.provenance, a.provenance)
+})
+
+test('AC-6: loom B consumes A from disk with NO hand-editing — B cites A run_id + evidence hash', () => {
+  const a = writeRun('chain-a-ok', { outcome: 'ok', facts: [F1, F2] })
+  const b = runDownstream(a, { name: 'chain-b-ok', ownFacts: [mkFact('https://b-own.example', 'b span', 'b claim')] })
+  assert.equal(b.started, true)
+  const bReceipt = JSON.parse(readFileSync(join(b.dir, 'receipt.json'), 'utf8'))
+  assert.equal(bReceipt.stacked_from.run_id, 'run-chain-a-ok')
+  assert.equal(bReceipt.stacked_from.evidence_sha256, evidenceLedgerHash([F1, F2]))
+  assert.equal(bReceipt.outcome, 'ok')
+})
+
+test('consuming A never writes to A (its receipt and ledger are byte-identical afterwards)', () => {
+  const a = writeRun('chain-a-immutable', { outcome: 'ok', facts: TEN })
+  const before = {
+    receipt: readFileSync(join(a, 'receipt.json')),
+    facts: readFileSync(join(a, 'facts.jsonl')),
+  }
+  runDownstream(a, { name: 'chain-b-immutable' })
+  assert.deepEqual(readFileSync(join(a, 'receipt.json')), before.receipt)
+  assert.deepEqual(readFileSync(join(a, 'facts.jsonl')), before.facts)
+})
+
+test('A partial ⇒ B is capped below ok even though B had clean local gates', () => {
+  const a = writeRun('cap-a-partial', { outcome: 'partial', facts: [F1] })
+  const b = runDownstream(a, { name: 'cap-b', gates: [true, true, true] })
+  assert.equal(b.started, true)
+  assert.equal(b.decision.downstream_candidate, 'ok')
+  assert.equal(b.decision.outcome, 'partial')
+  const bReceipt = JSON.parse(readFileSync(join(b.dir, 'receipt.json'), 'utf8'))
+  assert.equal(bReceipt.outcome, 'partial')
+  assert.equal(bReceipt.capped, true)
+  assert.equal(bReceipt.inherited_cap, 'partial')
+})
+
+test("THREE-LEVEL: A partial ⇒ B ⇒ C — degradation does not wash out over distance", () => {
+  const a = writeRun('l3-a', { outcome: 'partial', facts: TEN.slice(0, 4) })
+  const b = runDownstream(a, { name: 'l3-b', gates: [true, true], ownFacts: [mkFact('https://b3.example', 'b3', 'b3')] })
+  assert.equal(b.started, true)
+  assert.equal(b.decision.outcome, 'partial')
+  const c = runDownstream(b.dir, { name: 'l3-c', gates: [true, true, true] })
+  assert.equal(c.started, true)
+  assert.equal(c.decision.upstream, 'partial')
+  assert.equal(c.decision.downstream_candidate, 'ok', "C's own gates were clean")
+  assert.equal(c.decision.outcome, 'partial', "A's partial failed to cap C two hops away")
+  assert.equal(c.decision.capped, true)
+  const cReceipt = JSON.parse(readFileSync(join(c.dir, 'receipt.json'), 'utf8'))
+  assert.notEqual(cReceipt.outcome, 'ok')
+})
+
+test('THREE-LEVEL: all 10 of A\'s facts reach C byte-identical on the provenance keys', () => {
+  const a = writeRun('l3p-a', { outcome: 'partial', facts: TEN })
+  const b = runDownstream(a, { name: 'l3p-b' })
+  const c = runDownstream(b.dir, { name: 'l3p-c' })
+  assert.equal(c.started, true)
+  const onDiskA = readRunDir(a).facts
+  assert.equal(onDiskA.length, 10)
+  const cFacts = readRunDir(c.dir).facts
+  for (const src of onDiskA) {
+    const got = cFacts.find((f) => f.fact_id === src.fact_id)
+    assert.ok(got, `fact ${src.fact_id} lost between A and C`)
+    for (const k of PROVENANCE_KEYS) assert.equal(got[k], src[k], `${k} drifted two hops from A`)
+    assert.equal(got.excerpt, src.excerpt)
+    assert.equal(got.trust_tier, 'inherited')
+  }
+})
+
+test('THREE-LEVEL: C can name A transitively through B\'s recorded provenance', () => {
+  const bReceipt = JSON.parse(readFileSync(join(ROOT, 'l3p-b', 'receipt.json'), 'utf8'))
+  const cReceipt = JSON.parse(readFileSync(join(ROOT, 'l3p-c', 'receipt.json'), 'utf8'))
+  assert.equal(cReceipt.stacked_from.run_id, 'run-l3p-b')
+  assert.equal(bReceipt.stacked_from.run_id, 'run-l3p-a')
+  assert.equal(bReceipt.stacked_from.evidence_sha256, evidenceLedgerHash(TEN))
+})
+
+test('B\'s ledger grows while A\'s ids survive inside it (evidence added, provenance intact)', () => {
+  const a = writeRun('grow-a', { outcome: 'ok', facts: [F1, F2] })
+  const own = mkFact('https://grow-b.example', 'b-only span', 'b-only claim')
+  const b = runDownstream(a, { name: 'grow-b', ownFacts: [own] })
+  const bFacts = readRunDir(b.dir).facts
+  assert.equal(bFacts.length, 3)
+  assert.notEqual(evidenceLedgerHash(bFacts), evidenceLedgerHash([F1, F2]))
+  for (const src of [F1, F2]) assert.ok(bFacts.some((f) => f.fact_id === src.fact_id))
+})
+
+test('REFUSAL PROPAGATION: A refused ⇒ B never starts and writes NO receipt at all', () => {
+  const a = writeRun('ref-a', { outcome: 'refused', facts: [F1] })
+  const b = runDownstream(a, { name: 'ref-b', gates: [true] })
+  assert.equal(b.started, false)
+  assert.equal(existsSync(b.dir), false, 'B created a run directory for a refused upstream')
+  assert.equal(existsSync(join(b.dir, 'receipt.json')), false)
+  assert.equal(b.refusal.error, 'E_NOT_STACKABLE')
+})
+
+test('REFUSAL PROPAGATION: A degraded ⇒ B never starts', () => {
+  const a = writeRun('degr-a', { outcome: 'degraded', facts: [F1] })
+  const b = runDownstream(a, { name: 'degr-b' })
+  assert.equal(b.started, false)
+  assert.equal(existsSync(b.dir), false)
+})
+
+test('REFUSAL PROPAGATION: an out-of-enum upstream outcome ⇒ B never starts', () => {
+  const a = writeRun('enum-a', { outcome: 'SUCCESS', facts: [F1] })
+  const b = runDownstream(a, { name: 'enum-b' })
+  assert.equal(b.started, false)
+  assert.equal(existsSync(b.dir), false)
+  assert.match(b.refusal.reason, /E_UNKNOWN_OUTCOME/)
+})
+
+test('REFUSAL PROPAGATION: a conflicting ledger blocks the stack before any downstream write', () => {
+  const a = writeRun('conf-a', { outcome: 'ok', facts: [F1, { ...F2, fact_id: F1.fact_id }] })
+  const b = runDownstream(a, { name: 'conf-b' })
+  assert.equal(b.started, false)
+  assert.equal(b.refusal.error, 'E_FACTS_CONFLICT')
+  assert.equal(existsSync(b.dir), false)
+})
+
+test('a chain cannot be repaired by re-stacking: B refused ⇒ C refused', () => {
+  const a = writeRun('deadend-a', { outcome: 'refused', facts: [F1] })
+  const b = runDownstream(a, { name: 'deadend-b' })
+  assert.equal(b.started, false)
+  const c = runDownstream(b.dir, { name: 'deadend-c' })
+  assert.equal(c.started, false)
+  assert.equal(c.refusal.error, 'E_NO_RUN_DIR', 'C found a run dir that should never have been written')
+})
+
+test('a downstream that fails its OWN gates lands worse than a clean upstream', () => {
+  const a = writeRun('owngate-a', { outcome: 'ok', facts: [F1] })
+  const b = runDownstream(a, { name: 'owngate-b', gates: [true, { passed: false, fatal: true }] })
+  assert.equal(b.started, true)
+  assert.equal(b.decision.outcome, 'refused')
+  assert.equal(JSON.parse(readFileSync(join(b.dir, 'receipt.json'), 'utf8')).outcome, 'refused')
+})
+
+test('the whole enum is exercised end-to-end on disk: only ok/partial ever produce a downstream run', () => {
+  for (const o of OUTCOMES) {
+    const a = writeRun(`enum-e2e-${o}`, { outcome: o, facts: [F1] })
+    const b = runDownstream(a, { name: `enum-e2e-${o}-b`, gates: [true] })
+    assert.equal(b.started, STACKABLE_OUTCOMES.includes(o), `upstream ${o}`)
+    if (b.started) {
+      const rec = JSON.parse(readFileSync(join(b.dir, 'receipt.json'), 'utf8'))
+      assert.ok(OUTCOME_SEVERITY[rec.outcome] >= OUTCOME_SEVERITY[o], `upstream ${o} laundered to ${rec.outcome}`)
+    } else {
+      assert.equal(existsSync(b.dir), false, `upstream ${o} still produced a run dir`)
+    }
+  }
+})
+
+test('a downstream receipt carries the upstream void register forward (adverse evidence survives)', () => {
+  const broken = { ...F2, content_sha256: undefined }
+  const a = writeRun('void-a', { outcome: 'partial', facts: [F1, broken] })
+  const b = runDownstream(a, { name: 'void-b' })
+  assert.equal(b.started, true)
+  const rec = JSON.parse(readFileSync(join(b.dir, 'receipt.json'), 'utf8'))
+  assert.equal(rec.void_register.length, 1)
+  assert.equal(rec.void_register[0].reason, 'low_trust')
+  assert.equal(rec.void_register[0].stage, 'stack')
+  assert.equal(readRunDir(b.dir).facts.length, 1, 'an unattributable fact was inherited anyway')
+})
+
+// ---------------------------------------------------------------------------
+
+console.log(`\n${'═'.repeat(80)}`)
+if (failed.length > 0) {
+  console.error(`FAIL — ${failed.length} of ${passed + failed.length} tests failed:`)
+  for (const f of failed) console.error(`  [${f.section}] ${f.name}\n      ${f.message}`)
+  process.exit(1)
+}
+console.log(`PASS — ${passed}/${passed} tests green (lib/stack.mjs)`)
+console.log('Scope: composition contract only. AC-6 end-to-end with the real runner needs lib/receipt.mjs (not mine).')
