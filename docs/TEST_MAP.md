@@ -23,7 +23,7 @@ which is the staleness class this whole sprint has been chasing.
 | `test/audit-verifypoints.sh` | `test/declarations.test.mjs` | 52 | Declaration audit — classifies CURRENT/SCOPED/DIRTY read-only; surfaced by the finding.43 inventory reconcile as genuinely undeclared coverage |
 | `lib/stack.mjs` | `test/stack.test.mjs` | 160 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
 | `lib/relevance.mjs` | `test/relevance.test.mjs` | 93 | AC-7 runtime relevance gate, 2-of-3 consensus, injected judges |
-| `lib/run.mjs` | `test/run.test.mjs` | 102 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it |
+| `lib/run.mjs` | `test/run.test.mjs` | 108 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it. +6 at the S1010921 hunt for **cmd2-001** (fetched-body byte budget): the gate's own map-drift check caught this row at 102 and FAILED the fix commit until it was declared honestly |
 | `lib/canonical.mjs` | `test/crosslane.test.mjs` | 61 | SSOT: canonicalJson · OUTCOME_SEVERITY · normaliseExcerpt · evidenceRoot · receipt accessors — plus cross-seam conformance |
 | *(cross-version)* | `test/ac.mjs` | 4 GREEN | AC-0 discrimination harness (v1 vs v2), not unit coverage. 1 row is PROXY and excluded. |
 | *(adversarial)* | `test/adverse.test.mjs` | 19 rows | **Zen's probe, vendored.** Currently **0 defects / 19**. Merge-blocking per R16. |
