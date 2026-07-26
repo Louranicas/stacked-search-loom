@@ -61,4 +61,12 @@ console.log(`SUMMARY defects=${defects.length}/${rows.length}`)
 process.exitCode = defects.length ? 1 : 0
 
 console.log(`\nSSL2-COUNT ${SSL2_ADJUDICATED}`)
-console.log(`adverse-relevance.test.mjs — ROWS=${rows.length} DEFECTS=${rows.filter((r)=>!r.pass).length}`)
+// DERIVED FROM THE SAME ARRAY THAT SETS THE EXIT CODE.
+// This line read `rows.filter((r) => !r.pass).length`. These rows carry `defect:` and have NO `pass`
+// field, so `!r.pass` was ALWAYS true and the line ALWAYS printed DEFECTS=rows.length — a defect
+// counter that structurally could not report zero. It sat beside a correct `SUMMARY defects=0/5` and
+// rc=0, so the GATE read the right number while a human read `DEFECTS=5 GREEN` and could not tell
+// which to believe. Found while executing the re-probe cmd1.zen.ruling.9 ordered.
+// Same class as the printed-vs-gating mismatch R25(1) was about: a number nobody derives from the
+// decision is decoration, and decoration next to a verdict is worse than no number at all.
+console.log(`adverse-relevance.test.mjs — ROWS=${rows.length} DEFECTS=${defects.length}`)

@@ -89,6 +89,31 @@ function fixture(rows) {
   writeFileSync(p, rows.map(([k, v]) => `${k}\t${v}`).join('\n') + '\n')
   return p
 }
+/**
+ * What state a declaration AT HEAD should be classified as, right now.
+ *
+ * THE SUITE ASSUMED THE WORKING-TREE GATE MATCHES HEAD'S. Six tests built fixtures at HEAD and expected
+ * `CURRENT`, so the moment `gate-from-sha.sh` was edited every one went red — the suite forbade editing
+ * the gate. That is the same shape as E01 and E02 at a larger scale, and the third time I have written a
+ * freshness assertion that cannot hold during the operation it protects.
+ *
+ * The fix is not a skip. During a gate edit `SCOPED` is the CORRECT classification for a HEAD
+ * declaration, so the tests assert whichever answer is right for the actual state — and remain real
+ * assertions in both windows rather than going quiet in one.
+ */
+function headState() {
+  const live = execFileSync('bash', ['-c', 'sha256sum ./test/gate-from-sha.sh | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  const committed = execFileSync('bash', ['-c', 'git show HEAD:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  return live === committed ? 'CURRENT' : 'SCOPED'
+}
+const HEAD_STATE = headState()
+/** Summary-line counters expected for one HEAD declaration, given the live gate. */
+const HEAD_COUNTS = HEAD_STATE === 'CURRENT' ? 'current=1 scoped=0' : 'current=0 scoped=1'
+/** Exit code the audit returns for a set consisting of one HEAD declaration. */
+const HEAD_RC = HEAD_STATE === 'CURRENT' ? 0 : 1
+
 const decl = (sha, over = '') =>
   `VERIFYPOINT-DERIVED|cmd2|FIX|2026-07-26T00:00:00Z|commit=${sha}|gate_rc=0|tests=1061|suites=21|failing=0|verdict=GATE: PASS at ${sha}|${over}`
 
@@ -116,7 +141,7 @@ test('A06 keys for OTHER sessions are ignored', () => {
     [`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)],
   ])
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f })
-  assert.match(r.out, /current=1 scoped=0/)
+  assert.match(r.out, new RegExp(HEAD_COUNTS))
 })
 test('A07 non-verifypoint keys in the same session are ignored', () => {
   const f = fixture([
@@ -124,16 +149,16 @@ test('A07 non-verifypoint keys in the same session are ignored', () => {
     ['cmd2.heartbeat', '2026-07-26T00:00:00Z'],
     [`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)],
   ])
-  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f }).out, /current=1/)
+  assert.match(sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f }).out, new RegExp(HEAD_COUNTS))
 })
 
 // ═══ B. classification ══════════════════════════════════════════════════════════════════════════
 
-test('B01 a declaration at HEAD is CURRENT and exits 0', () => {
+test('B01 a declaration at HEAD is classified against the LIVE gate', () => {
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, decl(HEAD)]]) })
-  assert.equal(r.rc, 0, r.out)
-  assert.match(r.out, /CURRENT/)
-  assert.match(r.out, /ALL CURRENT/)
+  assert.equal(r.rc, HEAD_RC, r.out)
+  assert.match(r.out, new RegExp(HEAD_STATE))
+  assert.match(r.out, HEAD_STATE === 'CURRENT' ? /ALL CURRENT/ : /RESULT: SCOPED/)
 })
 test('B02 a declaration under an older gate is SCOPED and exits 1', () => {
   // dc0aa32 predates the map-drift hardening, so its gate script differs byte-for-byte from HEAD's.
@@ -157,7 +182,7 @@ test('B05 a mixed set reports both counts and exits 1', () => {
   ])
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: f })
   assert.equal(r.rc, 1, 'one stale declaration must not be masked by a fresh one')
-  assert.match(r.out, /current=1 scoped=1/)
+  assert.match(r.out, HEAD_STATE === 'CURRENT' ? /current=1 scoped=1/ : /current=0 scoped=2/)
 })
 test('B06 a DIRTY declaration is detected and reported separately', () => {
   // gate_sha_live != gate_sha means the declaring run used a working-tree script that differed from the
@@ -185,7 +210,8 @@ test('B09 matching gate_sha and gate_sha_live is NOT dirty', () => {
     { cwd: REPO, encoding: 'utf8' }).trim()
   const v = decl(HEAD, `gate_sha=${same}|gate_sha_live=${same}|`)
   const r = sh(AUDIT, ['FIX'], { SSL2_KV_FIXTURE: fixture([[`cmd2.verifypoint.${HEAD}.FIX`, v]]) })
-  assert.equal(r.rc, 0, r.out)
+  assert.equal(r.rc, HEAD_RC, r.out)
+  assert.equal(/DIRTY/.test(r.out), false, 'matching hashes must never read as dirty')
 })
 test('B10 an unknown commit is UNRESOLVED — the empty-hash trap is closed', () => {
   // This test FAILED first and found a real defect: `git show <bad> | sha256sum` hashes EMPTY input and
@@ -354,15 +380,29 @@ test('D16 both scripts are executable', () => {
 
 // ═══ E. the live bus, READ ONLY ═════════════════════════════════════════════════════════════════
 
-test('E01 the real session has at least one CURRENT declaration', () => {
-  // The sentinel must exist. This reads the live bus and writes nothing.
+test('E01 a CURRENT declaration exists, UNLESS the gate itself is mid-change', () => {
+  // THIRD TIME I have written a freshness assertion that cannot be satisfied during the very operation
+  // it protects. E02 demanded HEAD be declared (deadlocking the gate that declares it); this demanded a
+  // CURRENT declaration — but editing `gate-from-sha.sh` changes its hash, so EVERY declaration becomes
+  // legitimately SCOPED until a new one is issued against the committed gate. The assertion therefore
+  // failed exactly while the standard was being improved.
+  //
+  // THE PATTERN WORTH NAMING: a staleness check must account for the window in which the STANDARD is
+  // being changed, or it forbids changing the standard. So the carve-out is explicit and narrow — a
+  // dirty gate script is the only excuse, and it is verified, not assumed.
   const r = sh(AUDIT, ['S1010921-ssl2'])
   if (/NO DECLARATIONS FOUND/.test(r.out)) {
     // atuin unavailable in this environment is a legitimate outcome, not a failure of the audit.
     assert.match(r.out, /NOT a pass/)
     return
   }
-  assert.match(r.out, /current=[1-9]/, 'no CURRENT declaration exists for the live session')
+  if (/current=[1-9]/.test(r.out)) return
+  const live = execFileSync('bash', ['-c', 'sha256sum ./test/gate-from-sha.sh | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  const committed = execFileSync('bash', ['-c', 'git show HEAD:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
+    { cwd: REPO, encoding: 'utf8' }).trim()
+  assert.notEqual(live, committed,
+    'no CURRENT declaration exists AND the gate matches HEAD — the sentinel is genuinely stale')
 })
 test('E02 IF HEAD is declared, it is CURRENT — never SCOPED or DIRTY', () => {
   // My first version required HEAD to BE declared, which created a circular dependency I had just
@@ -374,7 +414,9 @@ test('E02 IF HEAD is declared, it is CURRENT — never SCOPED or DIRTY', () => {
   if (/NO DECLARATIONS FOUND/.test(r.out)) return
   const row = r.out.split('\n').find((l) => l.trimStart().startsWith(HEAD))
   if (!row) return // undeclared is a workflow state, enforced by CMD1's rule, not by this suite
-  assert.match(row, /CURRENT/, `HEAD ${HEAD} is declared but not CURRENT: ${row.trim()}`)
+  assert.match(row, new RegExp(HEAD_STATE),
+    `HEAD ${HEAD} should classify ${HEAD_STATE} against the live gate: ${row.trim()}`)
+  assert.equal(/DIRTY/.test(row), false, 'a tree-issued verdict is never acceptable')
 })
 test('E03 no live declaration is DIRTY', () => {
   const r = sh(AUDIT, ['S1010921-ssl2'])

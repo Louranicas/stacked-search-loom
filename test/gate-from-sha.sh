@@ -46,7 +46,7 @@ done
 # become a place to park failures. The count of open defects is printed every run.
 EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs adverse-laundering.test.mjs adverse-binding.test.mjs adverse-ledger.test.mjs"
 
-total=0; failed=0; suites=0; expected_red=0; red_detail=""
+total=0; failed=0; suites=0; expected_red=0; contradict=0; red_detail=""
 for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
   [ -e "$f" ] || continue
   suites=$((suites + 1))
@@ -72,6 +72,25 @@ for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
   printf '  %-26s rc=%s tests=%s\n' "$base" "$rc" "$n"
   total=$((total + n))
   [ "$rc" -ne 0 ] && failed=$((failed + 1))
+  # ── A PROBE'S PRINTED COUNT MUST AGREE WITH ITS OWN EXIT CODE ──────────────────────────────────
+  # adverse-relevance.test.mjs printed `DEFECTS=5` while exiting 0 for the entire session. Its rows
+  # carry `defect:` and no `pass:`, so the summary line's `!r.pass` was always true and the counter
+  # STRUCTURALLY COULD NOT REPORT ZERO. The gate read the right number; a human read the wrong one and
+  # had no way to tell which. Nobody noticed because both numbers were printed side by side and the
+  # green one was believed.
+  # A count that disagrees with the verdict beside it is worse than no count, so the gate now refuses
+  # the contradiction in either direction — a probe claiming defects while passing, or claiming none
+  # while failing. This is the R25(1) declared-vs-measured rule applied to the probes themselves.
+  pd="$(printf '%s' "$out" | /usr/bin/grep -oE 'DEFECTS=[0-9]+' | head -1 | cut -d= -f2)"
+  if [ -n "$pd" ]; then
+    if [ "$pd" -gt 0 ] && [ "$rc" -eq 0 ]; then
+      echo "      COUNTER CONTRADICTION: $base prints DEFECTS=$pd but EXITED 0 — the printed count is not the gating count"
+      contradict=$((contradict + 1))
+    elif [ "$pd" -eq 0 ] && [ "$rc" -ne 0 ]; then
+      echo "      COUNTER CONTRADICTION: $base prints DEFECTS=0 but EXITED $rc — it failed for a reason its own counter denies"
+      contradict=$((contradict + 1))
+    fi
+  fi
 done
 
 echo "--------------------------------------------------------------------------"
@@ -186,8 +205,8 @@ for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
 done
 
 echo "--------------------------------------------------------------------------"
-echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below; map-drift=$drift"
-if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ] || [ "$drift" -ne 0 ]; then
+echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below; map-drift=$drift; counter-contradictions=$contradict"
+if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ] || [ "$drift" -ne 0 ] || [ "$contradict" -ne 0 ]; then
   echo "GATE: FAIL at $RESOLVED"
   exit 1
 fi
