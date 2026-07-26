@@ -30,6 +30,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -37,6 +38,7 @@ import { fileURLToPath } from 'node:url'
 import { verifyReceipt } from '../lib/receipt.mjs'
 import { PRODUCTION_SEATS } from '../lib/relevance.mjs'
 import { OUTCOMES } from '../lib/schemas.mjs'
+import { mintFactId } from '../lib/facts.mjs'
 
 let passed = 0, failed = 0
 const failures = []
@@ -416,6 +418,238 @@ test('H03 the gate walks bin/ as well as lib/', () => {
 test('H04 this suite reports a machine-readable count', () => {
   assert.match(readFileSync(join(HERE, 'frontdoor.test.mjs'), 'utf8'), /SSL2-COUNT/)
 })
+
+// ═══ J. bin/ssl2-explain.mjs — the admission diagnostic ═════════════════════════════════════════
+// `explainAdmission` was written because CMD3 spent four attempts on `admitted === 0`, and then sat
+// unreachable: using it still meant writing a harness. Third instance of the same shape in this repo
+// (lib/run.mjs uncalled -> bin/ssl2-run.mjs untested -> explainAdmission unexposed), so it gets a front
+// door AND coverage in the same change rather than leaving the next layer open again.
+
+const EXPLAIN = join(REPO, 'bin', 'ssl2-explain.mjs')
+const XSRC = readFileSync(EXPLAIN, 'utf8')
+function explain(args, stdin) {
+  try {
+    const out = execFileSync(process.execPath, [EXPLAIN, ...args], {
+      cwd: REPO, encoding: 'utf8', timeout: 30000,
+      // stderr must be PIPED on both paths. The stdin variant omitted `stdio`, so it inherited the
+      // parent's stderr and the deliberate bad-input cases printed their errors into this suite's own
+      // output — noise that makes a real failure harder to see.
+      ...(stdin === undefined ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input: stdin, stdio: ['pipe', 'pipe', 'pipe'] }),
+    })
+    return { rc: 0, out }
+  } catch (e) {
+    return { rc: typeof e.status === 'number' ? e.status : -1, out: `${e.stdout ?? ''}${e.stderr ?? ''}` }
+  }
+}
+const mkFact = (over = {}) => {
+  const url = 'https://example.test/doc'
+  const excerpt = 'a verbatim span from the source'
+  return {
+    fact_id: mintFactId(url, excerpt),
+    text: 'the claim this excerpt supports',
+    source_url: url,
+    excerpt,
+    content_sha256: 'b'.repeat(64),
+    trust_tier: 'primary',
+    ...over,
+  }
+}
+const caseFor = (facts, claimOver = {}) => JSON.stringify({
+  claim: { claim: 'the claim this excerpt supports', fact_ids: facts.map((f) => f.fact_id), ...claimOver },
+  facts,
+})
+
+const selfTest = explain(['--self-test'])
+test('J01 --self-test exits 0 (a correct fact IS admitted)', () => assert.equal(selfTest.rc, 0, selfTest.out))
+test('J02 --self-test clears every gate', () => {
+  assert.match(selfTest.out, /ADMITTED: true/)
+  assert.equal(/\[FAIL\]/.test(selfTest.out), false, 'the built-in example must not fail its own walk')
+})
+test('J03 the gate walk is reported in admitClaims order', () => {
+  // A diagnostic that reports gates in a different order than the decision would mislead about WHICH
+  // gate stopped a claim.
+  const order = ['claim-shape', 'cites-ids', 'ids-hex-shaped', 'resolver-shape', 'all-cited-resolve',
+    'id-correspondence', 'resolved-facts-full-schema', 'panel-size', 'judges-support']
+  let at = -1
+  for (const step of order) {
+    const i = selfTest.out.indexOf(step)
+    assert.ok(i > at, `step '${step}' is out of order in the walk`)
+    at = i
+  }
+})
+test('J04 --help exits 0 and names the input shape', () => {
+  const h = explain(['--help'])
+  assert.equal(h.rc, 0)
+  assert.match(h.out, /fact_ids/)
+})
+test('J05 no argument exits 2', () => assert.equal(explain([]).rc, 2))
+test('J06 an unreadable file exits 2', () => assert.equal(explain(['/nonexistent/ssl2-x.json']).rc, 2))
+test('J07 invalid JSON exits 2 and says so', () => {
+  const r = explain(['-'], 'not json at all')
+  assert.equal(r.rc, 2)
+  assert.match(r.out, /not valid JSON/)
+})
+test('J08 a non-object input exits 2', () => assert.equal(explain(['-'], '[1,2,3]').rc, 2))
+test('J09 a missing claim exits 2', () => assert.equal(explain(['-'], '{"facts":[]}').rc, 2))
+test('J10 stdin via - is accepted', () => {
+  const r = explain(['-'], caseFor([mkFact()]))
+  assert.equal(r.rc, 0, r.out)
+})
+
+// ── the diagnosis CMD3 was blocked on ──────────────────────────────────────────────────────────
+test('J11 ONE extra field on a fact refuses the claim (additionalProperties:false)', () => {
+  // CMD3's exact symptom: schema-complete by required-fields, admitted=0, four attempts unresolved.
+  const r = explain(['-'], caseFor([mkFact({ body: 'THE FULL FETCHED BODY' })]))
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /additional property not permitted/)
+})
+test('J12 and the extra field is NAMED, not just counted', () => {
+  const r = explain(['-'], caseFor([mkFact({ body: 'x' })]))
+  assert.match(r.out, /UNKNOWN FIELDS: body/)
+})
+test('J13 the refusal is attributed to the RESOLVER gate, which is the misleading part', () => {
+  // Honest (schema shape is an existence-class question) but a debugger hunting a RELEVANCE problem
+  // would never suspect the fact's key set. Naming it is the whole value of the tool.
+  const r = explain(['-'], caseFor([mkFact({ cluster: 'docs' })]))
+  assert.match(r.out, /GATE\s*:\s*resolver/)
+})
+test('J14 several unknown fields are all listed', () => {
+  const r = explain(['-'], caseFor([mkFact({ body: 'x', cluster: 'docs', observed_at: 'now' })]))
+  for (const k of ['body', 'cluster', 'observed_at']) assert.match(r.out, new RegExp(k))
+})
+test('J15 a bad trust_tier is refused and reported', () => {
+  const r = explain(['-'], caseFor([mkFact({ trust_tier: 'quite-trustworthy' })]))
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /trust_tier/)
+})
+test('J16 a missing required field is refused', () => {
+  const f = mkFact(); delete f.content_sha256
+  assert.equal(explain(['-'], caseFor([f])).rc, 1)
+})
+test('J17 a hand-rolled fact_id is flagged ADVISORY, and still admitted', () => {
+  // The R10 class: a sha256 over the RAW excerpt does not address its own content. My first version of
+  // this test asserted rc=1 — i.e. it demanded the diagnostic be STRICTER than the pipeline it
+  // diagnoses. `admitClaims` never verifies that an id addresses its content (that authority is
+  // `verifyFactAddress` in stack.mjs, gate A-9); it checks the 16-hex PATTERN only. A diagnostic that
+  // invented a gate would be as misleading as one that missed a gate, and it would drift from the real
+  // decision — the one thing J30 exists to prevent. So: report the mismatch loudly, exit as the
+  // pipeline would.
+  const f = mkFact({ excerpt: '  spaced   out   excerpt  ' })
+  f.fact_id = createHash('sha256').update(`${f.source_url}\n${f.excerpt}`).digest('hex').slice(0, 16)
+  const r = explain(['-'], caseFor([f]))
+  assert.equal(r.rc, 0, 'the tool must mirror admitClaims, which does not gate on address correspondence')
+  assert.match(r.out, /ID MISMATCH/, 'but the mismatch must still be surfaced')
+})
+
+test('J17b the id-mismatch advisory does not appear when the id is correct', () => {
+  // Otherwise the advisory is noise and a reader learns to ignore it.
+  assert.equal(/ID MISMATCH/.test(explain(['-'], caseFor([mkFact()])).out), false)
+})
+
+test('J17c the tool never reports a gate admitClaims does not have', () => {
+  // Every FAIL step it can print must be a step name explainAdmission itself emits.
+  const KNOWN = ['claim-shape', 'cites-ids', 'ids-hex-shaped', 'resolver-callable', 'resolver-shape',
+    'all-cited-resolve', 'id-correspondence', 'resolved-facts-full-schema', 'panel-size', 'judges-support']
+  const j = JSON.parse(explain(['-', '--json'], caseFor([mkFact({ body: 'x' })])).out)
+  for (const c of j.checks) assert.ok(KNOWN.includes(c.step), `unknown gate invented: ${c.step}`)
+})
+test('J18 the diagnosis states the id the fact SHOULD have', () => {
+  const f = mkFact({ excerpt: '  spaced   out   excerpt  ' })
+  f.fact_id = createHash('sha256').update(`${f.source_url}\n${f.excerpt}`).digest('hex').slice(0, 16)
+  const r = explain(['-'], caseFor([f]))
+  assert.match(r.out, new RegExp(`should be ${mintFactId(f.source_url, f.excerpt)}`))
+})
+test('J19 a normalisation-correct id on a whitespace-messy excerpt IS admitted', () => {
+  // The positive side of J17: normalisation is the fix, not avoiding odd excerpts.
+  const f = mkFact({ excerpt: '  spaced   out   excerpt  ' })
+  f.fact_id = mintFactId(f.source_url, f.excerpt)
+  assert.equal(explain(['-'], caseFor([f])).rc, 0)
+})
+test('J20 a claim citing an id no fact provides is refused as unresolved', () => {
+  const r = explain(['-'], JSON.stringify({ claim: { claim: 'ghost', fact_ids: ['f'.repeat(16)] }, facts: [] }))
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /\[FAIL\] all-cited-resolve/)
+})
+test('J21 a claim with no fact_ids is refused before any resolution', () => {
+  const r = explain(['-'], JSON.stringify({ claim: { claim: 'unsourced', fact_ids: [] }, facts: [] }))
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /\[FAIL\] cites-ids/)
+})
+test('J22 a claim with no text is refused first', () => {
+  const r = explain(['-'], JSON.stringify({ claim: { claim: '   ', fact_ids: ['a'.repeat(16)] }, facts: [] }))
+  assert.equal(r.rc, 1)
+  assert.match(r.out, /\[FAIL\] claim-shape/)
+})
+test('J23 a non-hex fact_id is flagged at the id-shape gate', () => {
+  const r = explain(['-'], JSON.stringify({ claim: { claim: 'x', fact_ids: ['NOT-HEX'] }, facts: [] }))
+  assert.match(r.out, /\[FAIL\] ids-hex-shaped/)
+})
+test('J24 no facts at all is reported explicitly, not as an empty section', () => {
+  const r = explain(['-'], JSON.stringify({ claim: { claim: 'x', fact_ids: ['a'.repeat(16)] }, facts: [] }))
+  assert.match(r.out, /\(none — a claim with no facts/)
+})
+
+// ── machine-readable output ────────────────────────────────────────────────────────────────────
+test('J25 --json emits parseable JSON', () => {
+  const r = explain(['-', '--json'], caseFor([mkFact()]))
+  assert.doesNotThrow(() => JSON.parse(r.out))
+})
+test('J26 the JSON carries the gate walk and the per-fact report', () => {
+  const j = JSON.parse(explain(['-', '--json'], caseFor([mkFact({ body: 'x' })])).out)
+  assert.equal(j.admitted, false)
+  assert.equal(j.gate, 'resolver')
+  assert.ok(Array.isArray(j.checks) && j.checks.length > 0)
+  assert.deepEqual(j.facts[0].unknown_fields, ['body'])
+})
+test('J27 the JSON records that the panel was permissive', () => {
+  // Otherwise a reader could mistake an admission here for a relevance verdict.
+  const j = JSON.parse(explain(['-', '--json'], caseFor([mkFact()])).out)
+  assert.match(j.judges, /permissive/)
+})
+test('J28 --json exit code matches the text mode for the same input', () => {
+  const input = caseFor([mkFact({ body: 'x' })])
+  assert.equal(explain(['-', '--json'], input).rc, explain(['-'], input).rc)
+})
+test('J29 exit 0/1/2 are distinct outcomes, not conflated', () => {
+  assert.equal(explain(['-'], caseFor([mkFact()])).rc, 0)          // admitted
+  assert.equal(explain(['-'], caseFor([mkFact({ body: 'x' })])).rc, 1) // not admitted
+  assert.equal(explain(['-'], 'garbage').rc, 2)                     // bad input
+})
+
+// ── structural: the tool must not become a second, softer authority ────────────────────────────
+test('J30 the walk is delegated to explainAdmission, not reimplemented', () => {
+  // A second copy of the gate order would drift from the real decision, which is the one thing a
+  // diagnostic must never do.
+  assert.match(XSRC, /explainAdmission\(/)
+  assert.equal(/rejected_by\s*[:=]/.test(XSRC), false, 'the tool must not mint its own attributions')
+})
+test('J31 schema verdicts come from FACT_SCHEMA, not a local field list', () => {
+  assert.match(XSRC, /validate\(FACT_SCHEMA/)
+  assert.match(XSRC, /FACT_SCHEMA\.properties/)
+})
+test('J32 ids are minted with the authoritative mintFactId', () => {
+  assert.match(XSRC, /from '\.\.\/lib\/facts\.mjs'/)
+  assert.equal(/createHash/.test(XSRC), false, 'a hand-rolled content address here is the R10 class')
+})
+test('J33 the help text rules OUT hash semantics as a cause', () => {
+  // CMD3's leading suspect. content_sha256 is pattern-checked only; nothing verifies what it hashes,
+  // so it cannot be why a claim fails to reach a judge. Saying so saves the next attempt.
+  assert.match(explain(['--help']).out, /CANNOT be the reason/)
+})
+test('J34 the diagnostic panel is three DISTINCT functions', () => {
+  const block = XSRC.slice(XSRC.indexOf('const DIAGNOSTIC_JUDGES'), XSRC.indexOf(']', XSRC.indexOf('const DIAGNOSTIC_JUDGES')))
+  assert.equal((block.match(/=>/g) || []).length, 3)
+})
+test('J35 an admitted result says the panel was permissive', () => {
+  assert.match(selfTest.out, /PERMISSIVE/)
+})
+test('J36 bin/ssl2-explain.mjs is declared in TEST_MAP so the gate can hold it', () => {
+  const map = readFileSync(join(REPO, 'docs', 'TEST_MAP.md'), 'utf8')
+  const row = map.split('\n').find((l) => l.includes('bin/ssl2-explain.mjs'))
+  assert.ok(row, 'a bin/ module absent from the map is undeclared coverage')
+  assert.match(row, /test\/frontdoor\.test\.mjs/)
+})
+test('J37 it has a shebang and is executable as a CLI', () => assert.match(XSRC, /^#!\/usr\/bin\/env node/))
 
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
