@@ -48,6 +48,20 @@ echo "--------------------------------------------------------------------------
 # zero tests. The hole was one layer out from the defect the CLI was written to fix: lib/run.mjs existed
 # and nothing called it; then the CLI was called and nothing tested it. A directory the gate never walks
 # cannot be held to any floor, so "which directories count" is itself part of the standard.
+# ── THE SINGLE EXACT TEST_MAP PARSER (R38/R39 consolidation) ─────────────────────────────────────
+# Six sites read docs/TEST_MAP.md four different ways, and three were ROW-SCOPED rather than CELL-SCOPED:
+# `grep -oE backticks | head -1` over a whole row yields the first backticked token ANYWHERE in it.
+# Constructed proofs from the R38 audit:
+#   `| `legacy` `lib/x.mjs` | ...`                                  -> row-scan yields "legacy"
+#   `| `lib/x.mjs` was test/aaa.test.mjs | `test/real.test.mjs` |`  -> row-scan BINDS THE WRONG SUITE
+# Zen found the same class as a whole-file grep (finding.45). Patching instances one at a time is exactly
+# how it kept returning, so every read now goes through these three functions and NOTHING greps the map.
+# Columns are fixed by the table contract: 2=module, 3=suite, 4=count.
+map_cell()   { printf '%s' "$1" | awk -F'|' -v c="$2" '{print $c}'; }
+row_module() { map_cell "$1" 2 | /usr/bin/grep -oE '`[^`]+`' | head -1 | tr -d '`'; }
+row_suite()  { map_cell "$1" 3 | /usr/bin/grep -oE 'test/[A-Za-z0-9_./-]+\.mjs' | head -1; }
+row_count()  { map_cell "$1" 4 | /usr/bin/grep -oE '[0-9]+' | head -1; }
+
 # ── EXISTENCE IS DERIVED FROM THE COMMIT'S OWN INVENTORY, NOT FROM TEST_MAP (Zen finding.43) ─────
 #
 # I made TEST_MAP the SSOT for WHAT IS HELD (R35 root fix) and left the existence walk covering
@@ -64,9 +78,35 @@ echo "--------------------------------------------------------------------------
 #
 # Suites themselves are excluded: `test/*.test.mjs` and `test/ac.mjs` are the instruments, not subjects.
 missing=0
+# THE FILTER IS AN EXCLUSION, NOT AN ALLOWLIST (R39(2)).
+# This was `grep -E '\.(mjs|js|sh)$'` — a hardcoded extension ALLOWLIST. I proved it lets
+# `lib/sneaky.cjs`, `src/sneaky.py` and an extensionless executable `bin/sneaky` escape the reconcile
+# entirely: UNDECLARED reported 0. Same root cause as R35 — WIDENING WHAT IS DECLARED WITHOUT WIDENING
+# WHAT IS SCANNED CREATES A BYPASS. An allowlist fails OPEN on every shape nobody anticipated; an
+# exclusion fails CLOSED, because an unforeseen file lands IN scope and must be declared or explain
+# itself. Everything excluded is non-code by kind, enumerated once, in view.
+# Enumerated once, in view, and it is a list that will need EXTENDING — which is the point: a new file
+# shape lands IN scope and fails CLOSED until someone either declares it or adds it here deliberately.
+# An allowlist would have silently absorbed it instead. `.gitignore` and `justfile` surfaced exactly that
+# way on the first run: repo furniture, not modules, so they are named rather than pattern-guessed.
+NON_CODE='^(docs/|runs/|\.github/|README|LICENSE|CHANGELOG|justfile|Justfile|\.gitignore|\.gitattributes|\.editorconfig|.*\.(md|json|kdl|toml|txt|lock|ya?ml|png|svg))'
 INVENTORY="$(git -C "$REPO_ROOT" ls-tree -r --name-only "$SHA" \
-  | /usr/bin/grep -E '\.(mjs|js|sh)$' \
-  | /usr/bin/grep -vE '^test/.*\.test\.mjs$|^test/ac\.mjs$')"
+  | /usr/bin/grep -vE '^test/.*\.test\.mjs$|^test/ac\.mjs$' \
+  | /usr/bin/grep -vE "$NON_CODE")"
+# UNION WITH THE DECLARED SET: a path declared in TEST_MAP is in scope BY DEFINITION, whatever its shape,
+# so a module cannot drop out of the inventory just because the exclusion rule did not foresee it. Source
+# says what exists; the declaration can only ADD to that, never shrink it.
+for _dm in $DECLARED_MODULES; do
+  case "
+$INVENTORY
+" in
+    *"
+$_dm
+"*) : ;;
+    *) INVENTORY="$INVENTORY
+$_dm" ;;
+  esac
+done
 if [ -z "$INVENTORY" ]; then
   echo "  INVENTORY EMPTY — git ls-tree found no module-like file in $RESOLVED; refusing to call that clean"
   missing=$((missing + 1))
@@ -85,10 +125,7 @@ fi
 #
 # Column 2 of a table row is the module cell; its first backticked token is the path. Nothing outside that
 # cell can now declare anything.
-DECLARED_MODULES="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" \
-  | awk -F'|' '{print $2}' \
-  | /usr/bin/grep -oE '`[^`]+`' \
-  | tr -d '`')"
+DECLARED_MODULES="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" | while IFS= read -r _r; do row_module "$_r"; done)"
 for path in $INVENTORY; do
   found=0
   for decl in $DECLARED_MODULES; do [ "$decl" = "$path" ] && found=1 && break; done
@@ -104,7 +141,7 @@ done
 # or neither: a one-way reconcile is a half-open door.
 while IFS= read -r _row; do
   [ -z "$_row" ] && continue
-  _rm="$(printf '%s' "$_row" | /usr/bin/grep -oE '`[^`]+`' | head -1 | tr -d '`')"
+  _rm="$(row_module "$_row")"
   case "$_rm" in ''|module) continue ;; esac
   case "$_rm" in *.mjs|*.js|*.sh) : ;; *) continue ;; esac
   if [ ! -f "$WORK/$_rm" ]; then
@@ -260,7 +297,7 @@ for f in $(find "$WORK/test" -type f \( -name '*.test.mjs' -o -name 'ac.mjs' \) 
     continue
   fi
   printf '  %-26s rc=%s tests=%s\n' "$base" "$rc" "$n"
-  printf '%s %s\n' "$base" "$n" >> "$COUNTS"
+  printf '%s %s %s\n' "$base" "$n" "$rc" >> "$COUNTS"
   total=$((total + n))
   [ "$rc" -ne 0 ] && failed=$((failed + 1))
   # ── A PROBE'S PRINTED COUNT MUST AGREE WITH ITS OWN EXIT CODE ──────────────────────────────────
@@ -339,7 +376,7 @@ if [ -z "$MODULE_ROWS" ]; then
 fi
 while IFS= read -r row; do
   [ -z "$row" ] && continue
-  m="$(printf '%s' "$row" | /usr/bin/grep -oE '`[^`]+`' | head -1 | tr -d '`')"
+  m="$(row_module "$row")"
   [ -z "$m" ] && continue
   d="$(dirname "$m")"
   b="$(basename "$m")"; b="${b%.mjs}"; b="${b%.js}"; b="${b%.sh}"
@@ -349,7 +386,7 @@ while IFS= read -r row; do
   # suite happened to exist. The map said one thing and the gate did another: another declared-but-ignored
   # value, the same class as MAX_FACTS, the unchecked counts, and the floor set itself. Found by my own
   # E05 while covering the gate's refusal paths.
-  declared="$(printf '%s' "$row" | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
+  declared="$(row_suite "$row")"
   if [ -n "$declared" ]; then
     suite="$WORK/$declared"
   else
@@ -369,19 +406,41 @@ while IFS= read -r row; do
     # then take the first test/... token on it. Plain fixed-string match on the module path, so no
     # regex escaping is involved (my first attempt mangled backticks through a heredoc and silently
     # resolved nothing — which then FAILED the gate closed, correctly, but for the wrong reason).
-    declared="$(printf '%s' "$row" | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
+    declared="$(row_suite "$row")"
     [ -n "$declared" ] && suite="$WORK/$declared"
   fi
   if [ ! -f "$suite" ]; then
     echo "  $m -> NO RESOLVABLE SUITE — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
-  sout="$(cd "$WORK" && SSL2_GIT_DIR="$REPO_ROOT/.git" SSL2_REPO="" timeout "$SUITE_TIMEOUT" node "${suite#"$WORK"/}" 2>&1)"
+  # CACHED, NOT RE-EXECUTED (Zen finding.44 recommended it; finding.47 proved why, and I conceded).
+  # Re-running gave the gate a SECOND rc and a SECOND count that then had to be compared — and my
+  # comparison covered the count while silently discarding the rc, so a suite exiting 0 then 1 with an
+  # identical count PASSED. Each patch only closed the dimension someone attacked. ONE execution has one
+  # rc and one count: nothing to disagree, and no dimension left to forget. It also halves the work.
+  _cached="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | head -1)"
+  sout=""
   if [ "$?" -eq 124 ]; then
     echo "  $m -> $(basename "$suite") TIMED OUT after ${SUITE_TIMEOUT}s during the floor scan"
     timedout=$((timedout + 1)); below=$((below + 1)); continue
   fi
-  sn="$(printf '%s' "$sout" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
+  sn="$(printf '%s' "$_cached" | awk '{print $2}')"
+  _crc="$(printf '%s' "$_cached" | awk '{print $3}')"
+  if [ -z "$sn" ]; then
+    echo "  $m -> $(basename "$suite") has no cached result from the suite pass — cannot be held to the floor"
+    below=$((below + 1)); continue
+  fi
+  # R39(3): A PASS REQUIRES rc==0 PER SUITE, ASSERTED HERE — not inferred from what another loop would
+  # have done. A module must not meet the floor on a suite that did not pass, whatever its count says.
+  # Expected-red probes are the declared exception and remain merge-blocking in their own right.
+  if [ "$_crc" -ne 0 ] 2>/dev/null; then
+    _rok=0
+    for _er in $EXPECTED_RED; do [ "$_er" = "$(basename "$suite")" ] && _rok=1 && break; done
+    if [ "$_rok" -eq 0 ]; then
+      echo "  $m -> $(basename "$suite") exited rc=$_crc — a module cannot meet the floor on a failing suite"
+      below=$((below + 1)); continue
+    fi
+  fi
   if [ -z "$sn" ]; then
     echo "  $m -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
     below=$((below + 1)); continue
@@ -428,7 +487,7 @@ while IFS= read -r row; do
     echo "      TEST_MAP: no row for $m — a module absent from the map is undeclared coverage"
     drift=$((drift + 1))
   else
-    dn="$(printf '%s' "$row" | awk -F'|' '{gsub(/[^0-9]/,"",$4); print $4}')"
+    dn="$(row_count "$row")"
     if [ -z "$dn" ]; then
       # Fail CLOSED: a row whose count field is not a plain integer cannot be compared, and treating
       # "unparseable" as "fine" is how a check becomes advisory.
@@ -454,4 +513,11 @@ if [ "$expected_red" -ne 0 ]; then
   echo "      MERGE IS BLOCKED until the adverse defects are closed (R16). This is NOT a green gate."
   exit 2
 fi
-echo "GATE: PASS at $RESOLVED — this number IS reproducible from the sha"
+# THE REPRODUCIBILITY CLAIM IS RETIRED, DELIBERATELY AND IN THE SAME CHANGE AS THE CACHING.
+# It used to read "this number IS reproducible from the sha", and while each suite ran TWICE the gate
+# actually checked that. Caching means one execution, so it no longer does — and a claim the gate has
+# stopped verifying is precisely what this whole sprint has been deleting (a NOTE standing in for an exit
+# code, a JSDoc advertising a removed bypass, a comment recording a false green). Trading a detected
+# contradiction for an unverified boast would have been the same error one layer up.
+# What remains true is stated instead: the number is derived from the COMMIT, never the working tree.
+echo "GATE: PASS at $RESOLVED — count derived from the commit, not the working tree"

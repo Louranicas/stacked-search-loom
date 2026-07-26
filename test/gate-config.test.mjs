@@ -480,6 +480,84 @@ test('E21 a module declared in its OWN module cell is accepted (not over-refused
   assert.equal(/UNDECLARED MODULE: src\/sneaky\.mjs/.test(g.out), false, g.out.slice(-300))
 })
 
+// ═══ F. R39 — ONE EXACT PARSER, EXCLUSION-BASED INVENTORY, rc==0 PER SUITE ══════════════════════
+
+test('F01 R39(1) a backticked token BEFORE the module in cell 2 does not become the module', () => {
+  // Row-scoped extraction (`grep backticks | head -1` over the whole row) yielded "legacy" here. The
+  // consolidated parser reads cell 2 only.
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+    MAP('| `legacy` `lib/widget.mjs` | `test/widget.test.mjs` | 60 | f |\n' + GATEROW)))
+  assert.equal(/UNDECLARED MODULE: legacy/.test(g.out), false, 'the decoy token must not be read as a module')
+  assert.equal(/ORPHAN TEST_MAP ROW: declares legacy/.test(g.out), false)
+})
+test('F02 R39(1) a test/*.mjs token in the MODULE cell does not bind the suite', () => {
+  // The fail-OPEN case from the R38 audit: a module's floor measured against a suite it does not own.
+  const g = gateWith((d) => {
+    writeFileSync(join(d, 'test', 'decoy.test.mjs'), 'console.log("SSL2-COUNT 3")\n')
+    writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+      MAP('| `lib/widget.mjs` was test/decoy.test.mjs | `test/widget.test.mjs` | 60 | f |\n' + GATEROW))
+  })
+  // Bound to the real suite (60), never to the decoy (3), which would have been below the floor.
+  assert.match(g.out, /widget\.test\.mjs\s+60 tests/)
+})
+test('F03 R39(1) the count comes from cell 4, not the first number in the row', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+    MAP('| `lib/widget.mjs` v99 | `test/widget.test.mjs` | 60 | see 12 notes |\n' + GATEROW)))
+  assert.equal(/TEST_MAP DRIFT/.test(g.out), false, 'stray digits elsewhere in the row must not be the count')
+})
+test('F04 R39(2) a .cjs module is in scope and must be declared', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'lib', 'sneaky.cjs'), 'module.exports = 1\n'))
+  assert.match(g.out, /UNDECLARED MODULE: lib\/sneaky\.cjs/)
+})
+test('F05 R39(2) a .py module is in scope', () => {
+  const g = gateWith((d) => { mkdirSync(join(d, 'src'), { recursive: true }); writeFileSync(join(d, 'src', 's.py'), 'x=1\n') })
+  assert.match(g.out, /UNDECLARED MODULE: src\/s\.py/)
+})
+test('F06 R39(2) an EXTENSIONLESS executable is in scope', () => {
+  // The one an allowlist can never anticipate, which is the argument for an exclusion.
+  const g = gateWith((d) => { mkdirSync(join(d, 'bin'), { recursive: true }); writeFileSync(join(d, 'bin', 'tool'), '#!/usr/bin/env bash\n') })
+  assert.match(g.out, /UNDECLARED MODULE: bin\/tool/)
+})
+test('F07 R39(2) declared non-code (a .md) stays out of scope — the exclusion is not over-broad', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'NOTES.md'), '# notes\n'))
+  assert.equal(/UNDECLARED MODULE: NOTES\.md/.test(g.out), false)
+})
+test('F08 R39(3) a module cannot meet the floor on a suite that exited non-zero', () => {
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'widget.test.mjs'),
+    'console.log("SSL2-COUNT 60")\nprocess.exit(1)\n'))
+  assert.notEqual(g.rc, 0)
+  assert.match(g.out, /exited rc=1 — a module cannot meet the floor on a failing suite/)
+})
+test('F09 caching: each suite is executed ONCE, so a second rc cannot be ignored', () => {
+  // finding.47 needed a suite whose SECOND execution differed. With one execution the vector cannot be
+  // expressed — the class is eliminated rather than detected.
+  const tally = join(mkdtempSync(join(tmpdir(), 'ssl2-tally-')), 't')
+  const g = gateWith((d) => writeFileSync(join(d, 'test', 'widget.test.mjs'),
+    `import {appendFileSync} from 'node:fs'\nappendFileSync(${JSON.stringify(tally)}, 'r\\n')\nconsole.log("SSL2-COUNT 60")\n`))
+  assert.equal(g.rc, 0, g.out.slice(-300))
+  assert.equal(readFileSync(tally, 'utf8').trim().split('\n').length, 1, 'the suite must run exactly once')
+})
+test('F10 the retired reproducibility claim is gone from the PASS line', () => {
+  // Caching means the gate no longer verifies reproducibility, so asserting it would be an unverified
+  // boast — the class this sprint has spent itself deleting.
+  //
+  // CHECKED AGAINST A COMMENT-STRIPPED VIEW. This fired on my own note QUOTING the retired sentence to
+  // record why it went — the FIFTH time that collision has bitten in this session (E02, D09, G01/G02,
+  // the WF_CODE view, now this). A claim is a property of CODE; prose that documents a removal must
+  // necessarily mention the thing removed, and an assertion that cannot tell them apart forbids
+  // documenting the removal at all.
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n')
+  assert.equal(/IS reproducible from the sha/.test(CODE), false)
+  assert.match(SRC, /count derived from the commit, not the working tree/)
+})
+test('F11 every TEST_MAP read goes through the one parser — no site greps the map directly', () => {
+  const body = SRC.slice(SRC.indexOf('map_cell()'))
+  assert.equal(/grep -qF "\$path" "\$WORK\/docs\/TEST_MAP\.md"/.test(body), false)
+  for (const fn of ['row_module', 'row_suite', 'row_count']) {
+    assert.ok(SRC.split(fn).length > 2, `${fn} must be used, not merely defined`)
+  }
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`gate-config.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
