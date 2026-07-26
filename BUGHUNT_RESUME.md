@@ -1,7 +1,7 @@
 # CONTINUE BUG HUNT — resume packet (session `ssl2-bughunt-S1010921`)
 
 **Trigger phrase:** say **`continue bug hunt`** in a fresh context and start from this file.
-**Last updated:** 2026-07-27 · **HEAD when written:** `407b7f8` · **Gate: PASS 1239/23, all counters 0, rc=0.**
+**Last updated:** 2026-07-27 (window 2 close) · **HEAD when written:** `2e96d44` · **Gate: PASS, all counters 0, rc=0.**
 
 ## 60-second ground truth (run these first — trust the tree, not this file)
 
@@ -53,19 +53,22 @@ anywhere in A/B/C → no proto-pollution vector · `cmd2-FP-3` gate-count precis
 
 ## STILL OPEN (all MED/LOW — this is where to resume)
 
+> **Window 2 closed these:** `E2` FIXED (`2e96d44` — verify payload now hands over key_facts/what_it_is;
+> the prompt demanded carry-through of evidence the agent was never given). `E5` verified
+> **FALSE POSITIVE** (synthesis gets `JSON.stringify(ranked)` in full and `ranked` requires
+> key_facts+excerpt; `allVerified` is only a supplementary projection).
+
 Findings live in `Orchestrator/handshake/receipts/bughunt-HUNTER-{D,E,F,X}.yaml` (also under the
 workspace-root `Orchestrator/`). **FP-verify each from source before fixing — 2 of the last 4 claims
 did not survive contact with the source.**
 
 | id | file | claim | sev |
 |---|---|---|---|
-| `E2` | `stacked-search-loom.js` (verify-stage payload) | verify payload drops fetch's `key_facts`/`what_it_is` while the prompt claims carry-through | MED |
-| `E5` | `stacked-search-loom.js` (synthesis prompt) | prompt points "carry through key_facts" at the evidence-less `allVerified` projection instead of `ranked` | LOW |
 | `HX-1` | `lib/run.mjs` | runtime enforces none of `stack.mjs`'s `PARSE_BUDGETS` (MAX_FACTS/FACTS_BYTES/HASH_CEILING) — **CMD2's surface C**, hand off | MED |
 | `HX-2` | `lib/receipt.mjs` | `verifyReceipt` reads+parses with no byte budget (stack bounds the same file at 1 MiB); proven at 1.3 MB — **CMD2's surface B**, hand off | MED |
 | `HX-3` | `lib/receipt.mjs` | caller-supplied `ledgerUrl` → `http.request`, no host allowlist (SSRF latitude) — **CMD2's B** | LOW |
 | `HX-4` | `lib/validate.mjs`, `lib/facts.mjs` | `schema.pattern` compiled into a live RegExp; not reachable today, latent ReDoS if a pattern ever becomes input-influenced | LOW |
-| `GATE-F5` | `test/gate-config.test.mjs` | no coverage for the whitespace/word-split filename shape (the GATE-F1 gap) — **CMD1's F**, add a G-series test | MED |
+| `GATE-F5` | `test/gate-config.test.mjs` | **CONFIRMED, not yet fixed** — the suite covers only `SSL2_TEST_MIN` shapes; zero coverage for the word-split filename gap GATE-F1 closed. **Next step:** add a G-series test using the existing `FIXTURE` + `gate()` helpers (read lines ~100-140): commit `lib/x.mjs y.mjs` alongside declared `x.mjs`+`y.mjs`, assert the gate reports UNDECLARED and rc≠0. **CMD1's F.** | MED |
 
 **Note:** E2/E5 and HX-1/HX-2 both touch the evidence-carry story; E2 may overlap what finding.35
 already closed — verify before assuming.
