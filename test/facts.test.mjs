@@ -1368,5 +1368,6 @@ if (failures.length) {
   for (const f of failures) console.log(`  ${f.label}  ${f.name}\n        ${f.err.message}`)
   process.exit(1)
 }
+console.log(`SSL2-COUNT ${n}`)
 console.log(`PASS — ${passed}/${n} tests passed (lib/facts.mjs)`)
 process.exit(0)

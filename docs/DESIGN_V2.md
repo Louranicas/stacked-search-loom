@@ -116,14 +116,15 @@ owns the id→fact map. An agent that returns an unknown id fails the run closed
     flip a re-fetch from idempotent to hard collision, and would make the root depend on which
     variant arrived first — destroying order-independence. The verbatim excerpt is still retained in
     the ledger; a *material* excerpt change still moves the root.
-  - ⚠️ **OPEN CONFLICT (S1010921, blocking AC-5 end-to-end):** `canonicalJson` is currently
-    implemented **twice** (`lib/facts.mjs` and `lib/receipt.mjs`) and the two **disagree** on
-    integer-like keys — `{10:'a',2:'b'}` serialises as `{"10":"a","2":"b"}` in one and
-    `{"2":"b","10":"a"}` in the other. Each is internally stable (V8 normalises integer-like key
-    order), so both module suites pass while the two hashes are computed under different rules.
-    Resolution required: ONE canonical implementation as SSOT, imported by both, plus a standing
-    cross-seam conformance check. Until then `evidence_sha256` and the receipt core hash are not
-    known to agree.
+  - ✅ **RESOLVED (was: OPEN CONFLICT).** `canonicalJson` was implemented **twice** and the two
+    disagreed on integer-like keys — `{10:'a',2:'b'}` serialised as `{"10":"a","2":"b"}` in one and
+    `{"2":"b","10":"a"}` in the other. Each was internally stable (V8 normalises integer-like key
+    order), so both module suites passed while the two hashes were computed under different rules.
+    Now ONE implementation in `lib/canonical.mjs`, with `test/crosslane.test.mjs` asserting the seam.
+    The receipt implementation was the defective one — rebuild-then-stringify has its sort undone by
+    the engine — so R8's "receipt-canonical" designation was amended on that evidence. Three further
+    divergences of the same class were found afterwards (severity order, evidence root, receipt
+    shape); all four now live in the SSOT.
 
 ---
 
@@ -182,3 +183,28 @@ enter spine). 3. `void_register` non-empty and present in output when evidence i
 7. Adversary provably received excerpts (assert on the prompt payload, not the verdict).
 
 **`READY_FOR_MERGE` will mean DONE, not PASSED.** CMD3's verdicts ride separately — the POLYLOOM lesson.
+
+---
+
+## 9. Built since this design was written (currency record, S1010921)
+
+DESIGN_V2 described the *intent*. These are the modules that exist, why they were not in the original
+plan, and where each is proven. Recorded because a design doc that silently lags the tree is the
+staleness class this sprint kept finding — including twice in my own work.
+
+| module | why it was not in the original design | proven by |
+|---|---|---|
+| `lib/canonical.mjs` | **SSOT.** Four rules were each independently implemented TWICE and diverged: `canonicalJson` (integer-key order), `OUTCOME_SEVERITY` (degraded/partial inverted), `evidenceRoot` (ids-only vs content-binding), receipt-shape accessors (flat vs core/envelope). Every module suite was green; only the *disagreements* were defects. | `test/crosslane.test.mjs` — asserts the seam itself |
+| `lib/validate.mjs` | v1 delegated ALL schema enforcement to the Workflow tool at the agent boundary. **Offline fixture mode has no Workflow runtime**, so replayed payloads would have been validated by nothing — silently, behind an identical-looking receipt. | `test/schemas.test.mjs` groups A, A15b–e |
+| `lib/relevance.mjs` | AC-7. `minItems:1` + a resolver prove a fact EXISTS, never that it SUPPORTS the claim — so v1's *visibly* unevidenced claim became v2's *apparently* evidenced one, which is worse. Existence and relevance are now separate gates with honest attribution. | `test/relevance.test.mjs` |
+| `stack.mjs:ingestUpstreamVoids` | **Nothing read `void.jsonl`** — it existed only in comments, so composing two looms discarded the upstream's entire adverse-evidence channel. Malformed entries are quarantined, never dropped. | `test/stack.test.mjs` CRIT-3 group |
+| `test/gate-from-sha.sh` | I declared a 512-test gate at a sha where 249 of those tests were **untracked**. I had gated my working tree and reported it as the commit's. The tree is a proxy for the commit. | it gates a `git archive` extraction; caught a second real defect on its first run |
+| `test/adverse.test.mjs` | Zen's probe, vendored. A findings list is a claim about the past; an executable probe in the gate is a claim about HEAD, re-decided every run. | itself — currently 0 defects / 19 rows |
+
+**Precedence note (security, not convenience):** `receiptField` reads `core` FIRST for authoritative
+fields. `core` is the hashed region and the only part a verifier can vouch for; preferring a flat
+field would let a tamperer ADD a top-level `outcome` to shadow the hashed one with the hash intact.
+
+**Still not built (see the task table):** the runner `lib/run.mjs`, offline reproducibility end to
+end, the stacked-pair demo, and behavioural AC-1.a/b/c. Everything above is a library the loom does
+not yet call — `stacked-search-loom.js` still carries v1's `dropped: array<string>`.

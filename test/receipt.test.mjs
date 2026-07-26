@@ -1265,6 +1265,7 @@ if (failures.length > 0) {
   for (const [name, err] of failures) console.error(`  ${name}: ${err && err.stack ? err.stack.split('\n').slice(0, 3).join('\n    ') : err}`)
   process.exit(1)
 }
+console.log(`SSL2-COUNT ${TESTS.length}`)
 console.log(`\nPASS — ${passed}/${TESTS.length} tests passed (lib/receipt.mjs).`)
 console.log('Scope: finalOutcome chokepoint (R2 two-class + exhaustive 2^6 sweep + structural OK_REQUIRES guard),')
 console.log('       core/envelope hash split proven on disk (tamper FAIL / envelope-mutation PASS), fail-soft /runs ledger.')
