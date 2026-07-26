@@ -749,7 +749,8 @@ test('H05 excerpt is required — a fact without its verbatim span is not eviden
 // ---------------------------------------------------------------------------
 
 const total = passed + failed
-console.log(`\nschemas.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
+console.log(`\nSSL2-COUNT ${total}`)
+console.log(`schemas.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
 if (failed) {
   console.error('\nFailures:')
   for (const f of failures) console.error(`  - ${f}`)

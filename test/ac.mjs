@@ -224,5 +224,6 @@ if (failures) {
 }
 console.log(`\nPASS — ${greens} AC(s) GREEN on the contract observable; ${proxies} PROXY (NOT counted as AC); ` +
   `${ACS.length - greens - proxies} regression guard(s).`)
+console.log(`SSL2-COUNT ${greens}`)
 console.log('GREEN-CLAIM PROTOCOL (SSL2-R4): only the GREEN rows above may be reported as satisfied ACs.')
 console.log('NOT CLAIMED: AC-1.c (proxy — needs adversary REQUEST capture), AC-2, AC-4, AC-5, AC-6 (need runner + fixtures, B2).')
