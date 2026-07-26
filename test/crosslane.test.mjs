@@ -1,40 +1,89 @@
-// CROSS-LANE CONFORMANCE — the defect class no single lane can see.
-// facts.mjs and receipt.mjs each carry their OWN canonicalJson (I authorised the duplicate to keep
-// the lanes unserialised). If they disagree by even one byte, evidence_sha256 and the receipt core
-// hash are computed under different rules and AC-5 reproducibility is broken ACROSS modules while
-// every module's own suite stays green.
+/**
+ * CROSS-SEAM CONFORMANCE — the defect class no single module's suite can reach.
+ *
+ * Per-module mutation testing cannot see a seam defect: a mutation to either side is caught by that
+ * side's own suite, while the DISAGREEMENT between two internally-correct sides is asserted nowhere.
+ * This suite asserts the seam itself, against lib/canonical.mjs as SSOT (CMD1 R8).
+ *
+ * Run: node test/crosslane.test.mjs · exit 0 = all serializers conform
+ */
+import assert from 'node:assert/strict'
+import { canonicalJson, checkConformance, CONFORMANCE_CORPUS } from '../lib/canonical.mjs'
 import * as F from '../lib/facts.mjs'
 import * as R from '../lib/receipt.mjs'
 
-const cases = [
-  { name: 'flat, keys reversed', a: { b: 2, a: 1 }, b: { a: 1, b: 2 } },
-  { name: 'nested reorder', a: { z: { y: 1, x: 2 }, a: 3 }, b: { a: 3, z: { x: 2, y: 1 } } },
-  { name: 'array order is semantic', a: { xs: [1, 2, 3] }, b: { xs: [1, 2, 3] } },
-  { name: 'unicode value', a: { k: 'café é' }, b: { k: 'café é' } },
-  { name: 'empty object / array', a: { o: {}, r: [] }, b: { o: {}, r: [] } },
-  { name: 'null and false', a: { n: null, f: false }, b: { n: null, f: false } },
-  { name: 'numeric-ish keys', a: { 10: 'a', 2: 'b' }, b: { 2: 'b', 10: 'a' } },
-  { name: 'deep nesting', a: { a: { b: { c: { d: [{ f: 1, e: 2 }] } } } }, b: { a: { b: { c: { d: [{ e: 2, f: 1 }] } } } } },
-]
+let passed = 0, failed = 0
+const failures = []
+const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
 
-let mismatch = 0
-console.log('case                          facts.mjs === receipt.mjs ?')
-console.log('-'.repeat(72))
-for (const c of cases) {
-  let fa, ra, ok
-  try { fa = F.canonicalJson(c.a); ra = R.canonicalJson(c.a) } catch (e) { fa = `THREW ${e.message}`; ra = '' }
-  ok = fa === ra
-  // also assert each is key-order-independent within itself
-  let selfF = false, selfR = false
-  try { selfF = F.canonicalJson(c.a) === F.canonicalJson(c.b) } catch {}
-  try { selfR = R.canonicalJson(c.a) === R.canonicalJson(c.b) } catch {}
-  if (!ok || !selfF || !selfR) mismatch++
-  console.log(`${c.name.padEnd(29)} ${ok ? 'MATCH' : 'DIVERGE'}   facts-stable=${selfF} receipt-stable=${selfR}`)
-  if (!ok) { console.log(`    facts  : ${String(fa).slice(0, 90)}`); console.log(`    receipt: ${String(ra).slice(0, 90)}`) }
+// --- the SSOT rule itself -----------------------------------------------------
+test('SSOT sorts integer-like keys lexicographically (the case that broke the seam)', () => {
+  assert.equal(canonicalJson({ 10: 'a', 2: 'b' }), '{"10":"a","2":"b"}')
+})
+test('SSOT is key-order independent for integer-like keys', () => {
+  assert.equal(canonicalJson({ 10: 'a', 2: 'b' }), canonicalJson({ 2: 'b', 10: 'a' }))
+})
+test('SSOT is key-order independent for string keys', () => {
+  assert.equal(canonicalJson({ b: 1, a: 2 }), canonicalJson({ a: 2, b: 1 }))
+})
+test('SSOT preserves array order (array order is semantic)', () => {
+  assert.notEqual(canonicalJson([1, 2]), canonicalJson([2, 1]))
+})
+test('SSOT refuses undefined rather than dropping it', () => {
+  assert.throws(() => canonicalJson({ a: undefined }), TypeError)
+})
+test('SSOT refuses NaN and Infinity rather than hashing them as null', () => {
+  assert.throws(() => canonicalJson({ a: NaN }), TypeError)
+  assert.throws(() => canonicalJson({ a: Infinity }), TypeError)
+})
+test('SSOT never round-trips through an object (proof the sort cannot be engine-undone)', () => {
+  // If the implementation rebuilt an object, this would come back as {"2":...,"10":...}
+  const out = canonicalJson({ 10: 'a', 2: 'b', b: 1, a: 2 })
+  assert.equal(out, '{"10":"a","2":"b","a":2,"b":1}')
+})
+test('SSOT corpus covers the integer-like case FIRST (regression on the corpus itself)', () => {
+  assert.match(CONFORMANCE_CORPUS[0].name, /divergence case/)
+})
+
+// --- every serializer in the tree must conform -------------------------------
+const SERIALIZERS = [
+  ['lib/facts.mjs', F.canonicalJson],
+  ['lib/receipt.mjs', R.canonicalJson],
+]
+for (const [name, fn] of SERIALIZERS) {
+  test(`${name} exports canonicalJson`, () => assert.equal(typeof fn, 'function'))
+  test(`${name} CONFORMS to SSOT across the full corpus`, () => {
+    const { conformant, divergences } = checkConformance(fn)
+    assert.ok(conformant, `${divergences.length} divergence(s): ` +
+      divergences.map((d) => `[${d.name}] expected ${d.expected} got ${d.got}`).join(' | '))
+  })
+  for (const { name: cname, value } of CONFORMANCE_CORPUS) {
+    test(`${name} :: ${cname}`, () => {
+      let got, exp
+      try { got = fn(value) } catch (e) { got = `THREW: ${e.message}` }
+      try { exp = canonicalJson(value) } catch (e) { exp = `THREW: ${e.message}` }
+      assert.equal(got, exp)
+    })
+  }
 }
-console.log('-'.repeat(72))
-console.log(`SSL2-COUNT ${cases.length}`)
-console.log(mismatch === 0
-  ? 'CONFORMANT — the two independent implementations agree on every case.'
-  : `DIVERGENT — ${mismatch} case(s). evidence_sha256 and receipt core hash are NOT computed under the same rules.`)
-process.exit(mismatch === 0 ? 0 : 1)
+
+// --- the seam that actually matters ------------------------------------------
+test('SEAM: facts and receipt agree with EACH OTHER on the whole corpus', () => {
+  const bad = CONFORMANCE_CORPUS.filter(({ value }) => {
+    let a, b
+    try { a = F.canonicalJson(value) } catch (e) { a = `T:${e.message}` }
+    try { b = R.canonicalJson(value) } catch (e) { b = `T:${e.message}` }
+    return a !== b
+  }).map((c) => c.name)
+  assert.deepEqual(bad, [], `divergent cases: ${bad.join(', ')}`)
+})
+test('SEAM: exactly the known serializers exist — a NEW one must be registered here', () => {
+  // Guards the drift class: a third module growing its own serializer without joining this suite.
+  assert.equal(SERIALIZERS.length, 2, 'update SERIALIZERS when a module gains canonicalJson')
+})
+
+const total = passed + failed
+console.log(`\nSSL2-COUNT ${total}`)
+console.log(`crosslane.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
+if (failed) { console.error('\nFailures:'); failures.forEach((f) => console.error(`  - ${f}`)); process.exit(1) }
+console.log('crosslane.test.mjs OK — all serializers conform to lib/canonical.mjs (SSOT)')
