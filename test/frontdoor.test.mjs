@@ -736,12 +736,16 @@ test('K11 the two runs differ ONLY in the control, not the panel', () => {
   assert.deepEqual(readReceipt(FC_DIR).core.admission, readReceipt(PC_DIR).core.admission)
 })
 test('K12 the flag cannot make a run ok under any spelling', () => {
-  // A failure-path flag must be one-way: it can only ever add a blocking gate.
-  for (const args of [['--fail-control'], ['--fail-control', '--fail-control']]) {
-    const d = join(scratch(), 'x')
-    cli(['offline', '--out', d, ...args])
-    assert.notEqual(readReceipt(d).core.outcome, 'ok', `${args.join(' ')} produced ok`)
-  }
+  // A failure-path flag must be one-way: it can only ever add a blocking gate. Under the strict
+  // argv contract (Z03) the duplicated spelling no longer runs AT ALL — refusal at the door is the
+  // strongest form of "not ok", so the invariant is asserted in its new, stronger shape.
+  const d = join(scratch(), 'x')
+  cli(['offline', '--out', d, '--fail-control'])
+  assert.notEqual(readReceipt(d).core.outcome, 'ok', '--fail-control produced ok')
+  const dup = join(scratch(), 'x2')
+  const r = cli(['offline', '--out', dup, '--fail-control', '--fail-control'])
+  assert.equal(r.rc, 2, 'duplicate spelling must be refused at the door')
+  assert.equal(existsSync(join(dup, 'receipt.json')), false, 'a refused invocation must not produce a run')
 })
 test('K13 the miscalibrated plant genuinely SHARES a token with an excerpt', () => {
   // The inverse of G14. If the plant shared nothing, tokenOverlap would refuse it, the control would
@@ -835,6 +839,80 @@ test('W12 the upstream run_id is NOT in the downstream core', () => {
   // run — two identically-evidenced upstreams with different ids would hash differently.
   assert.equal('stacked_from_run_id' in readReceipt(join(D_SD, 'stack-demo-downstream')).core, false)
 })
+
+// ═══ Z. strict argv contract (W4-FLAG-SWALLOW) + fixture plans (W4 heterogeneity) ═══════════════
+// The deep-dive found the parser silently swallowing: a mode-inapplicable flag (`offline
+// --refused-upstream` ran a clean leg and exited 0 — the user believed they exercised the adverse
+// path), an unknown flag, and a DUPLICATE `--from-run` (first-wins, second dropped — measured while
+// probing fan-in). By the justfile's own doctrine, a front door that reports success for a feature
+// it did not run is the defect. These tests are the contract: reject loudly, exit 2, name the flag.
+
+test('Z01 offline --refused-upstream is REJECTED naming the mode it belongs to', () => {
+  const r = cli(['offline', '--refused-upstream', '--out', scratch()])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /refused-upstream/)
+  assert.match(r.out, /stack-demo/)
+})
+test('Z02 an unknown flag is REJECTED by name', () => {
+  const r = cli(['offline', '--typo-flag', '--out', scratch()])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /typo-flag/)
+})
+test('Z03 a DUPLICATE flag is REJECTED (first-wins silent drop was the fan-in trap)', () => {
+  const r = cli(['offline', '--out', scratch(), '--from-run', 'a', '--from-run', 'b'])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /from-run/)
+  assert.match(r.out, /duplicate|twice/i)
+})
+test('Z04 stack-demo --fail-control is REJECTED naming the mode it belongs to', () => {
+  const r = cli(['stack-demo', '--fail-control', '--out', scratch()])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /fail-control/)
+  assert.match(r.out, /offline/)
+})
+test('Z05 a stray positional is REJECTED', () => {
+  const r = cli(['offline', 'stray-token', '--out', scratch()])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /stray-token/)
+})
+test('Z06 a value flag with no value is REJECTED', () => {
+  const r = cli(['offline', '--out'])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /--out/)
+})
+test('Z07 --plan bogus is REJECTED naming the known plans', () => {
+  const r = cli(['offline', '--plan', 'bogus', '--out', scratch()])
+  assert.equal(r.rc, 2, r.out.slice(-200))
+  assert.match(r.out, /main/)
+  assert.match(r.out, /alt/)
+})
+{
+  const dMain = join(scratch(), 'z-main')
+  const dAlt = join(scratch(), 'z-alt')
+  const rMain = cli(['offline', '--out', dMain])
+  const rAlt = cli(['offline', '--plan', 'alt', '--out', dAlt])
+  test('Z08 the alt fixture plan runs ok and its receipt verifies', () => {
+    assert.equal(rMain.rc, 0, rMain.out.slice(-200))
+    assert.equal(rAlt.rc, 0, rAlt.out.slice(-200))
+    assert.equal(verifyReceipt(dAlt).ok, true, 'alt-plan receipt must verify')
+  })
+  test('Z09 alt and main plans mint DIFFERENT evidence roots (provenance chains distinguishable)', () => {
+    // The deep-dive's homogeneity finding: every offline run minted the same evidence root, so a
+    // depth-3 chain could not distinguish "cites leg2" from "cites leg1" by evidence alone.
+    const em = readReceipt(dMain).core.evidence_sha256
+    const ea = readReceipt(dAlt).core.evidence_sha256
+    assert.equal(typeof em, 'string')
+    assert.equal(typeof ea, 'string')
+    assert.notEqual(ea, em, 'alt plan must produce a distinct evidence_sha256')
+  })
+  test('Z10 a cross-plan stack records upstream provenance distinguishably', () => {
+    const dDown = join(scratch(), 'z-down')
+    const rDown = cli(['offline', '--out', dDown, '--from-run', dAlt])
+    assert.equal(rDown.rc, 0, rDown.out.slice(-200))
+    assert.equal(readReceipt(dDown).core.stacked_from_evidence, readReceipt(dAlt).core.evidence_sha256,
+      'downstream must cite the ALT root, provably not the main root')
+  })
+}
 
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)

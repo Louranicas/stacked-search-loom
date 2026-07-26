@@ -90,7 +90,16 @@ door that touches the same artifact and check each one — parity is the bug cla
 | W4-RUN-DOC | F | The `run` recipe printed `(0 only when receipt.outcome == "ok")` — a **false claim** about the exit contract it fronts; the runner's documented contract is 0 = run dir produced AND receipt verifies | `justfile` run recipe (pre-fix) | **By execution**: `--fail-control` seals `outcome: refused` with a VERIFYING receipt and exits 0, per `bin/ssl2-run.mjs:21-23` by design | `<this commit>` | **FIXED** · printout now states the real contract |
 
 **Raised, not taken (needs its own loop — do not silently absorb):**
-- **W4-FLAG-SWALLOW.** Mode-inapplicable flags are silently accepted: `offline --refused-upstream` runs a clean leg and exits 0 (`REFUSED_UPSTREAM` is read only in `cmdStackDemo`), `--fail-control` is ignored in `stack-demo`, a duplicate `--from-run` is first-wins-rest-dropped, and unknown flags pass without complaint (`arg()` is positional-scan). By the justfile's own doctrine ("a front door that reports success for a missing feature is the defect") this is real — but rejecting unknown/misplaced flags changes the front-door contract guarded by 154 `frontdoor` tests, so it needs a deliberate loop, not a drive-by patch.
+- **W4-FLAG-SWALLOW — CLOSED in its own loop (window 4b, 2026-07-27, RED→GREEN).** The strict argv
+  contract landed: unknown flags, mode-inapplicable flags (named with the mode that owns them),
+  DUPLICATE flags (the fan-in first-wins trap), stray positionals, and valueless value-flags all
+  exit 2 loudly (`validateArgv`, `FLAG_SPEC`). Contract tests Z01–Z10 were written first and
+  demonstrated RED against the old parser; K12 was strengthened (a duplicated failure-flag now
+  cannot produce a run at all — refusal at the door is the strongest "not ok"). Same commit ships
+  **W4-HETERO**: a second fixture plan (`--plan alt`) so offline runs can mint DISTINCT evidence
+  roots — the deep-dive's homogeneity finding (every run hashed `feeb81ca…`, so chain provenance was
+  indistinguishable by evidence) is closed; Z09/Z10 assert distinct roots and cross-plan stacking
+  provenance. `frontdoor.test.mjs` 154 → 164/164; TEST_MAP cells updated.
 - **W4-FAN-IN.** Composition is **linear-path-only**: `fromRun` is a single string; multi-upstream evidence merge (diamond topology) is structurally unsupported. Measured live. A capability boundary for any geodesic-mesh architecture over receipts — a v3 design lead, not a bug.
 
 **Verified-clean sweeps (do not re-chase):** PARSE_BUDGETS parity census — facts/void/receipt all dual-door post-HX; `judge-requests.json` + `ledger-result.json` are write-only (zero read sites in `lib/`+`bin/`), so no read budget is owed (residual: unbounded disk growth only). Reproducibility: two offline runs → byte-identical `evidence_sha256 feeb81ca…`. Anti-laundering population theorem: 23 run dirs on disk, 8 composition edges, 4 taint-absorptions, **0 laundering violations**. Hostile probes: tampered receipt → verify FAIL; 70 KB line → refused (`E_BUDGET_EXCEEDED`); 50,001 records → refused. Workflow intake/guard selftest 12/12.

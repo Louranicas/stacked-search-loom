@@ -64,6 +64,42 @@ const PLAN = [
 ]
 
 /**
+ * A SECOND fixture plan (`--plan alt`), W4 heterogeneity fix. Every offline run used to mint the
+ * SAME evidence root, so a depth-3 chain could not distinguish "cites leg2" from "cites leg1" by
+ * evidence alone — fixture homogeneity masked exactly the provenance ordering the receipts exist to
+ * carry. A second plan makes chains distinguishable (and cross-plan stacking testable). Excerpts are
+ * genuine substrings of their bodies (R23(b)); each claim shares >3-char tokens with its own excerpt
+ * (so the tokenOverlap seat admits it) and none with the shared negative control.
+ */
+const U_ATUIN = 'https://docs.atuin.sh/guide/sync/'
+const U_SQLITE = 'https://www.sqlite.org/wal.html'
+const FIXTURES_ALT = {
+  [U_ATUIN]: {
+    body: 'Atuin syncs your shell history across all of your machines, end to end encrypted. '
+      + 'A fresh login replays the full history from the sync server.',
+  },
+  [U_SQLITE]: {
+    body: 'WAL mode allows readers to proceed concurrently with a single writer. '
+      + 'Checkpointing transfers WAL content back into the main database file.',
+  },
+}
+const PLAN_ALT = [
+  {
+    url: U_ATUIN,
+    cluster: 'docs',
+    claim: 'atuin syncs shell history across machines',
+    excerpt: 'Atuin syncs your shell history across all of your machines',
+  },
+  {
+    url: U_SQLITE,
+    cluster: 'docs',
+    claim: 'wal mode allows readers concurrent with a writer',
+    excerpt: 'WAL mode allows readers to proceed concurrently with a single writer',
+  },
+]
+const PLANS = { main: { fixtures: FIXTURES, plan: PLAN }, alt: { fixtures: FIXTURES_ALT, plan: PLAN_ALT } }
+
+/**
  * The three NAMED AC-7 seats, passed to `runMission` as `seats` so admission goes through the STRICT
  * door (`admitClaimsProduction`): exactly these three names, 2-of-3, no duplicate seat functions.
  *
@@ -127,6 +163,46 @@ function arg(name, fallback) {
 }
 
 /**
+ * THE STRICT ARGV CONTRACT (W4-FLAG-SWALLOW fix, 2026-07-27). The parser used to be a positional
+ * scan that silently swallowed: a mode-inapplicable flag (`offline --refused-upstream` ran a CLEAN
+ * leg and exited 0 — the caller believed they exercised the adverse path and had not), an unknown
+ * flag, a DUPLICATE flag (first-wins, second dropped — measured live while probing fan-in), and any
+ * stray positional. The justfile's own doctrine: a front door that reports success for a feature it
+ * did not run is the defect. So: reject loudly, exit 2, name the flag and the mode that owns it.
+ */
+const FLAG_SPEC = {
+  offline: { out: 'value', id: 'value', mission: 'value', 'from-run': 'value', plan: 'value', 'fail-control': 'flag' },
+  'stack-demo': { out: 'value', 'refused-upstream': 'flag' },
+}
+
+const USAGE = 'usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID] [--mission TEXT] '
+  + '[--from-run DIR] [--plan main|alt] [--fail-control] [--refused-upstream]'
+
+function validateArgv(cmdName) {
+  const spec = FLAG_SPEC[cmdName]
+  const seen = new Set()
+  const rest = process.argv.slice(3)
+  const die = (msg) => { console.error(msg); console.error(USAGE); process.exit(2) }
+  for (let i = 0; i < rest.length; i += 1) {
+    const tok = rest[i]
+    if (!tok.startsWith('--')) die(`unexpected positional ${JSON.stringify(tok)} — every argument after the command is a --flag`)
+    const name = tok.slice(2)
+    if (!(name in spec)) {
+      const owner = Object.keys(FLAG_SPEC).find((m) => m !== cmdName && name in FLAG_SPEC[m])
+      die(owner
+        ? `--${name} applies to ${owner}, not ${cmdName} — refusing rather than silently ignoring it`
+        : `unknown flag --${name}`)
+    }
+    if (seen.has(name)) die(`--${name} given twice — duplicates are refused, never first-wins-silently-dropped`)
+    seen.add(name)
+    if (spec[name] === 'value') {
+      if (rest[i + 1] === undefined) die(`--${name} requires a value`)
+      i += 1
+    }
+  }
+}
+
+/**
  * Assert a run produced the observable it claims. This is the CLI's own version of the gate rule: an
  * exit code is what a process says about itself; a verifiable receipt on disk is evidence.
  *
@@ -179,12 +255,18 @@ async function cmdOffline(out, id) {
   const explicitId = id ?? (out !== 'runs' ? basename(out) : null)
   const parent = id ? out : (out !== 'runs' ? dirname(out) : out)
   const fromRun = arg('from-run', null)
+  const planKey = arg('plan', 'main')
+  if (!(planKey in PLANS)) {
+    console.error(`--plan ${JSON.stringify(planKey)} is not a known fixture plan — known plans: ${Object.keys(PLANS).join(', ')}`)
+    return 2
+  }
+  const chosen = PLANS[planKey]
   const res = await runMission({
     mission: arg('mission', 'pane addressing and resource requests'),
     clusters: [{ key: 'docs', queries: ['zellij pane id', 'kubernetes requests'] }],
-    fetchImpl: offlineFetch(FIXTURES),
+    fetchImpl: offlineFetch(chosen.fixtures),
     seats: SEATS,
-    plan: PLAN,
+    plan: chosen.plan,
     negativeControl: FAIL_CONTROL ? MISCALIBRATED_CONTROL : CONTROL,
     outDir: parent,
     offline: true,
@@ -281,13 +363,13 @@ const cmd = (process.argv[2] || '').replace(/^--?/, '')
 const out = arg('out', 'runs')
 
 if (!cmd || cmd === 'help' || cmd === 'h') {
-  console.log('usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID] [--fail-control] [--refused-upstream]')
+  console.log(USAGE)
   process.exit(cmd ? 0 : 2)
 }
 
 let code = 2
-if (cmd === 'offline') code = await cmdOffline(out, arg('id', null))
-else if (cmd === 'stack-demo') code = await cmdStackDemo(out)
+if (cmd === 'offline') { validateArgv('offline'); code = await cmdOffline(out, arg('id', null)) }
+else if (cmd === 'stack-demo') { validateArgv('stack-demo'); code = await cmdStackDemo(out) }
 else {
   console.error(`unknown command '${cmd}' — expected offline|stack-demo`)
   code = 2
