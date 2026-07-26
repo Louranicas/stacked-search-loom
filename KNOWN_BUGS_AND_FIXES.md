@@ -39,6 +39,7 @@ fixed immediately by the surface owner → gate-from-sha green → logged here.
 
 | cmd1-GATE-F3 | F | The "exactly one SSL2-COUNT marker" ambiguity guard used `grep -c` (counts matching **lines**), so two markers on one physical line read as `1` and the reader silently took the first | `test/gate-from-sha.sh:279` (pre-fix) | CMD1 — proven: old `grep -c`=1, occurrence count=2 on the same input | `163e3b8` | **FIXED** · counts occurrences |
 | cmd1-GATE-F4 | F | `$(basename "$suite")` spliced into `grep -E` — literal dots act as wildcards, so two co-named suites cross-read each other's cached rc/count | `test/gate-from-sha.sh:434,471` (pre-fix) | CMD1 — proven: ERE returned `adverse-rootXtest.mjs`(99,rc=1) when asked for `adverse-root.test.mjs`(5,rc=0); `awk $1==n` returns the correct row | `163e3b8` | **FIXED** · exact field match |
+| cmd1-E2 | E | Verify-stage prompt demanded carry-through of `key_facts`/`what_it_is` that the payload never handed to the agent — the evidence chain broke at the seam and the prompt blamed the agent | `stacked-search-loom.js` (pre-fix) | CMD1 — window 2, payload traced against the prompt's demands | `2e96d44` | **FIXED** · payload now hands over what the prompt requires |
 
 ### CMD3 harness count — RECONCILED 2026-07-27 (was an open discrepancy)
 
@@ -95,6 +96,7 @@ which was available and safe the whole time and which I had not seriously consid
 | cmd2-FP-1 | `receipt.mjs:146` `typeof value === 'object'` has no null guard, so `Object.getPrototypeOf(null)` throws | `gateSize` line 124 returns `0` for `undefined`/`null`/`false` before reaching it. `null` is unreachable at 146. | CMD2 — read the guard chain, then executed `gateSize(null) === 0` |
 | cmd2-FP-2 | `factCore` preserves an own `__proto__` key from `JSON.parse`, so a consumer doing `Object.assign` would pollute the prototype | **Zero** `Object.assign` calls exist across all six A/B/C modules — no vector. Prototype verified clean after the call. | CMD2 — `rg 'Object\.assign'` over A/B/C → 0 hits |
 | cmd2-FP-3 | `gateSize(Number.MAX_SAFE_INTEGER + 1)` loses precision in a gate count | Only 0-vs-non-zero affects the outcome, and a 9e15 count fails **closed**. Precision loss cannot flip a gate to empty. | CMD2 — executed |
+| cmd1-E5 | Synthesis sees only the `allVerified` projection, so key_facts are lost before the spine is written | Synthesis receives `JSON.stringify(ranked)` **in full**, and `ranked` requires key_facts+excerpt; `allVerified` is a supplementary projection, not the channel | CMD1 — window 2, read the payload build |
 
 ---
 *Hunt started 2026-07-27 · S1010921-bughunt · confirmed-only fixes, gate-green after each.*
