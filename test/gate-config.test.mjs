@@ -558,6 +558,89 @@ test('F11 every TEST_MAP read goes through the one parser — no site greps the 
   }
 })
 
+// ═══ G. GATE-F5 — THE WORD-SPLIT BYPASS GATE-F1 CLOSED IS NOW PINNED ════════════════════════════
+//
+// GATE-F1 was a GATE BYPASS: the reconcile read the inventory with `for path in $INVENTORY`, so a module
+// path containing a SPACE was tokenised into fragments. Choose the fragments to be paths that are
+// themselves declared and the undeclared file produces no token of its own — it is not misreported, it is
+// never examined, and the gate prints `GATE: PASS`.
+//
+// GATE-F5 is that the fix shipped with NO test. A closed bypass with no regression is a bypass waiting for
+// the next refactor; the whole point of vendoring probes here (see the header) is that a fix which lives
+// only in a commit message decays. The G-series is the executable form of GATE-F1.
+
+const SPACE_PATH = 'lib/x.mjs y.mjs'
+
+/**
+ * Plant the bypass: two DECLARED fragment paths plus one UNDECLARED file whose name is their
+ * concatenation. Verified against real git before it was written — `ls-tree -r --name-only` emits such a
+ * path RAW (unquoted), which is precisely why the unquoted expansion could split it.
+ */
+function plantSpaceNamedModule(d) {
+  writeFileSync(join(d, 'lib', 'x.mjs'), 'export const x = 1\n')
+  writeFileSync(join(d, 'y.mjs'), 'export const y = 1\n')
+  writeFileSync(join(d, SPACE_PATH), 'export const undeclared = 1\n')
+  writeFileSync(join(d, 'docs', 'TEST_MAP.md'), MAP(
+    `${ROW}\n${GATEROW}\n`
+    + '| `lib/x.mjs` | `test/widget.test.mjs` | 60 | word-split fragment 1 |\n'
+    + '| `y.mjs` | `test/widget.test.mjs` | 60 | word-split fragment 2 |'))
+}
+
+/** Restore the PRE-GATE-F1 reconcile in the fixture's COPY of the gate — the real script is untouched. */
+function withWordSplitReconcile(d) {
+  const path = join(d, 'test', 'gate-from-sha.sh')
+  const src = readFileSync(path, 'utf8')
+  const start = src.indexOf('while IFS= read -r path; do')
+  const END = '\nGATE_F1_INVENTORY\n'
+  const end = src.indexOf(END, start) + END.length
+  assert.ok(start > 0 && end > start, 'the reconcile loop must be locatable, or the mutation proves nothing')
+  const preFix = [
+    'for path in $INVENTORY; do',
+    '  if ! printf \'%s\\n\' "$DECLARED_MODULES" | /usr/bin/grep -Fxq -- "$path"; then',
+    '    echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md module-cell row"',
+    '    missing=$((missing + 1))',
+    '  fi',
+    'done',
+    ''].join('\n')
+  writeFileSync(path, src.slice(0, start) + preFix + src.slice(end))
+}
+
+const gSpace = gateWith(plantSpaceNamedModule)
+const spaceUndeclared = gSpace.out.match(/^ *UNDECLARED MODULE: .*$/gm) ?? []
+
+test('G01 GATE-F1 REGRESSION — a space-named undeclared module is CAUGHT, not split into declared parts', () => {
+  assert.notEqual(gSpace.rc, 0, gSpace.out.slice(-600))
+  assert.match(gSpace.out, /UNDECLARED MODULE: lib\/x\.mjs y\.mjs exists/)
+})
+
+test('G02 MUTATION PROOF — the pre-GATE-F1 loop passes the SAME tree clean, so G01 is not vacuous', () => {
+  // Without this, G01 could pass for any reason at all and nobody would learn it had stopped testing the
+  // bypass. Two vacuous self-referential tests were deleted this same hunt (GATE-F6); a regression that
+  // cannot be shown to fail against the defect is the artifact that replaced them, not an improvement.
+  const g = gateWith((d) => { plantSpaceNamedModule(d); withWordSplitReconcile(d) })
+  assert.equal(g.rc, 0, `the bypass must reproduce under the old loop:\n${g.out.slice(-600)}`)
+  assert.equal(/UNDECLARED MODULE/.test(g.out), false,
+    'the old loop must see NOTHING undeclared — that silence is the defect')
+  assert.match(g.out, /^GATE: PASS/m, 'and it must print PASS, which is what made it a bypass rather than a miscount')
+})
+
+test('G03 exactly ONE module is reported, and it is the space-named one (no over-refusal)', () => {
+  // The mirror of E21: tightening membership must not start rejecting the genuine fragment declarations.
+  assert.equal(spaceUndeclared.length, 1, `expected only the space path, got:\n${spaceUndeclared.join('\n')}`)
+  assert.match(spaceUndeclared[0], /lib\/x\.mjs y\.mjs/)
+})
+
+test('G04 the word-split shape is gone from the script itself, not merely out-competed', () => {
+  // Checked against a COMMENT-STRIPPED view: the GATE-F1 scar note at the fix site QUOTES the old
+  // `for path in $INVENTORY` to record what went wrong. The sixth time that collision has bitten in this
+  // session (F10 lists five) — a claim is a property of CODE, and prose documenting a removal must name
+  // the thing removed.
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n')
+  assert.equal(/for path in \$INVENTORY/.test(CODE), false, 'an unquoted expansion re-opens the bypass')
+  assert.match(CODE, /while IFS= read -r path; do/)
+  assert.match(CODE, /grep -Fxq -- "\$path"/)
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`gate-config.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
