@@ -276,7 +276,10 @@ for f in $(find "$WORK/test" -type f \( -name '*.test.mjs' -o -name 'ac.mjs' \) 
   # OBS-GATE GATE-LOW-7: this took `head -1`, so a suite printing a marker early (a banner, a fixture
   # echo) and diverging later was scored on the first one — ordering-dependent. A suite emitting anything
   # other than exactly ONE marker is now refused rather than silently resolved in its favour.
-  nmark="$(printf '%s' "$out" | /usr/bin/grep -cE 'SSL2-COUNT [0-9]+')"
+  # GATE-F3: `grep -c` counts matching LINES, not occurrences — two markers printed on ONE physical
+  # line read as nmark=1 and the ambiguity check never fired, while the reader below silently took
+  # the first. Count OCCURRENCES so "which count is authoritative" can never be guessed.
+  nmark="$(printf '%s' "$out" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | /usr/bin/wc -l | tr -d ' ')"
   if [ "$nmark" -gt 1 ]; then
     echo "  $(basename "$f"): emitted $nmark SSL2-COUNT markers — ambiguous, refusing to pick one"
     failed=$((failed + 1)); continue
@@ -428,7 +431,9 @@ while IFS= read -r row; do
   # comparison covered the count while silently discarding the rc, so a suite exiting 0 then 1 with an
   # identical count PASSED. Each patch only closed the dimension someone attacked. ONE execution has one
   # rc and one count: nothing to disagree, and no dimension left to forget. It also halves the work.
-  _cached="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | head -1)"
+  # GATE-F4: the basename was spliced into an ERE, so its literal dots acted as wildcards and two
+  # adversarially co-named suites could cross-read each other's cached rc/count. Match field 1 exactly.
+  _cached="$(/usr/bin/awk -v n="$(basename "$suite")" '$1 == n { print; exit }' "$COUNTS" 2>/dev/null)"
   sout=""
   if [ "$?" -eq 124 ]; then
     echo "  $m -> $(basename "$suite") TIMED OUT after ${SUITE_TIMEOUT}s during the floor scan"
@@ -465,7 +470,7 @@ while IFS= read -r row; do
   # Refusing on disagreement rather than caching the first count is deliberate: caching would HIDE the
   # non-determinism, and a suite whose count moves between two runs seconds apart is reporting something
   # a gate should name, not smooth over.
-  first="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | awk '{print $2}' | head -1)"
+  first="$(/usr/bin/awk -v n="$(basename "$suite")" '$1 == n { print $2; exit }' "$COUNTS" 2>/dev/null)"
   if [ -n "$first" ] && [ "$first" -ne "$sn" ]; then
     echo "      COUNT DISAGREEMENT: $(basename "$suite") reported $first in the suite pass and $sn in the"
     echo "      floor pass — the same suite, the same commit, one run. The total would use one number and"
