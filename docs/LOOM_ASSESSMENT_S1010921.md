@@ -1,5 +1,12 @@
 # Loom Assessments — S1010921 w4b (2026-07-27)
 
+> ⚠️ **SUPERSEDED for scoring purposes by `ASSESSMENT_V2_DEBIASED_S1010921.md`.** These marks were
+> authored by the agent that had just fixed the subject's defects, with no evidence tiers and with
+> weights that lifted both finals above their straight means. The debiased re-run found this file's
+> SSL2 marks roughly right but inconsistently calibrated (mean absolute error 6.1, mixed signs) and
+> its NOTION mark inflated by ~24 points against an independent rater. Kept unedited as the baseline
+> the re-run measures against — a superseded assessment is evidence, not embarrassment.
+
 Two assessments on one frame: the habitat's **notion of looms** as instantiated across its corpus,
 and **SSL2 v2** (this repo) as the loom under interrogation. Seven facets, marks /100, then a final
 weighted mark. Weights: verifiable-composition .20 · fail-closed .20 · decomposition .15 ·
