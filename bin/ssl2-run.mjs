@@ -103,6 +103,24 @@ const SEATS = {
  */
 const CONTROL = { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' }
 
+/**
+ * A DELIBERATELY MISCALIBRATED plant, for `--fail-control`: it shares the tokens "pane" and "addresses"
+ * with the zellij excerpt, so `tokenOverlap` SUPPORTS it, the panel admits it, and the control therefore
+ * demonstrates that the relevance gate is NOT working. The run must then refuse.
+ *
+ * WHY A FLAG FOR THE FAILURE PATH. R28 asked for a receipt in which a failed control forced
+ * `outcome != ok`, and I demonstrated it with a throwaway driver against an extraction — then reported it
+ * as proven while the durable `runs/` artifact was still the stale passing one. R29 named that correctly
+ * as tests≠artifact: a behaviour proven in a temp directory is not an observable a reviewer can open.
+ * The failure path has to be reachable from the FRONT DOOR to be evidence, and AC-0 says every
+ * acceptance condition must be demonstrable RED, not only argued.
+ *
+ * IT CANNOT BE ABUSED. A failed control only ever makes the outcome WORSE — it populates `refusals`,
+ * which is a blocking gate. There is no configuration of this flag that turns a bad run into `ok`, so
+ * exposing it adds a way to prove the gate exists and no way to evade it.
+ */
+const MISCALIBRATED_CONTROL = { claim: 'pane addresses are proven safe by dump-screen', cite: 'irrelevant' }
+
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)
   return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
@@ -136,6 +154,11 @@ function assertObservable(res) {
 
 async function cmdOffline(out, id) {
   console.log('offline: fixture replay, no network. Hashes computed from bodies; excerpts verified present.')
+  if (FAIL_CONTROL) {
+    console.log('--fail-control: the AC-7 plant is deliberately MISCALIBRATED (it shares tokens with a real')
+    console.log('  fact, so the panel admits it). The control therefore proves the relevance gate is NOT')
+    console.log('  working, and the run MUST refuse. A non-ok outcome here is the demonstration succeeding.')
+  }
   // HONOUR THE DOCUMENTED FRONT-DOOR CONTRACT (justfile:391-392):
   //   node <runner> --offline --out <dir> --mission <text> [--from-run <upstream-dir>]
   // There, `--out` IS the run directory. runMission takes a PARENT plus an id, so the path is split
@@ -162,7 +185,7 @@ async function cmdOffline(out, id) {
     fetchImpl: offlineFetch(FIXTURES),
     seats: SEATS,
     plan: PLAN,
-    negativeControl: CONTROL,
+    negativeControl: FAIL_CONTROL ? MISCALIBRATED_CONTROL : CONTROL,
     outDir: parent,
     offline: true,
     ...(explicitId ? { runId: explicitId } : {}),
@@ -212,11 +235,17 @@ async function cmdStackDemo(out) {
 // Accept both `offline` and `--offline`: the justfile recipes (Lane 4's documented contract) pass the
 // flag form, and breaking a documented front door to suit a new CLI would be the wrong direction. The
 // leading dashes are stripped rather than a second spelling being maintained.
+/**
+ * Demonstrate the FAILING control path. Prints a banner because a `refused` run must never be mistaken
+ * for a broken tool: the refusal IS the result.
+ */
+const FAIL_CONTROL = process.argv.includes('--fail-control')
+
 const cmd = (process.argv[2] || '').replace(/^--?/, '')
 const out = arg('out', 'runs')
 
 if (!cmd || cmd === 'help' || cmd === 'h') {
-  console.log('usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID]')
+  console.log('usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID] [--fail-control]')
   process.exit(cmd ? 0 : 2)
 }
 

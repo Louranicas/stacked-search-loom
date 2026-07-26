@@ -321,9 +321,31 @@ test('G02 EVERY runMission call site passes named seats', () => {
     `${callSites} call sites but ${SRC.split('seats: SEATS,').length - 1} pass seats`)
 })
 test('G03 EVERY runMission call site passes a negative control', () => {
-  // The exact gap: the control was inline in `offline` and absent from both demo legs.
-  assert.equal(SRC.split('negativeControl: CONTROL,').length - 1, callSites,
-    `${callSites} call sites but ${SRC.split('negativeControl: CONTROL,').length - 1} pass a control`)
+  // The exact gap this catches: the control was inline in `offline` and absent from both demo legs.
+  //
+  // Matched on the KEY, not on one spelling of the value. My first version asserted the literal
+  // `negativeControl: CONTROL,` and correctly went red the moment `--fail-control` made the offline site
+  // a ternary — a true report of a false problem: the site does pass a control, just not that token. An
+  // assertion pinned to a spelling measures the spelling. The intent is "every site supplies one", so
+  // the key is counted and the null case is refused separately below.
+  const supplied = SRC.split(/negativeControl:\s/).length - 1
+  assert.equal(supplied, callSites, `${callSites} call sites but ${supplied} pass a control`)
+})
+test('G03b no call site passes a NULL control (which would disable AC-7 silently)', () => {
+  // The check G03 gives up by matching the key rather than the value — recovered explicitly, so
+  // loosening one assertion does not quietly widen what passes.
+  assert.equal(/negativeControl:\s*(null|undefined|false)/.test(SRC), false)
+})
+test('G03c the only conditional control is the documented failure-path flag', () => {
+  // A ternary here is legitimate exactly once. If a second appears, someone is branching the control on
+  // something other than the demonstration flag, and G03's key-match would not notice.
+  const ternaries = [...SRC.matchAll(/negativeControl:\s*([^,\n]+)/g)].map((m) => m[1])
+  for (const t of ternaries) {
+    if (t.includes('?')) {
+      assert.match(t, /FAIL_CONTROL \? MISCALIBRATED_CONTROL : CONTROL/,
+        `unexpected conditional control: ${t}`)
+    }
+  }
 })
 test('G04 no call site passes an anonymous `judges` array', () => {
   assert.equal(/\bjudges:/.test(SRC), false, 'the front door must use the strict named door only')
@@ -650,6 +672,85 @@ test('J36 bin/ssl2-explain.mjs is declared in TEST_MAP so the gate can hold it',
   assert.match(row, /test\/frontdoor\.test\.mjs/)
 })
 test('J37 it has a shebang and is executable as a CLI', () => assert.match(XSRC, /^#!\/usr\/bin\/env node/))
+
+// ═══ K. --fail-control — the FAILURE path, reachable from the front door ═════════════════════════
+// R28 asked for a receipt in which a failed control forced outcome != ok. I demonstrated it with a
+// throwaway driver against an extraction and reported it as proven while the durable runs/ artifact was
+// still the stale passing one. R29 named that as tests != artifact. A behaviour proven in a temp
+// directory is not an observable a reviewer can open, so the failure path is now a front-door flag.
+
+const D_FC = scratch()
+const FC_DIR = join(D_FC, 'failed')
+const fc = cli(['offline', '--out', FC_DIR, '--fail-control'])
+const PC_DIR = join(D_FC, 'passed')
+const pc = cli(['offline', '--out', PC_DIR])
+
+test('K01 --fail-control forces the outcome off ok', () => {
+  assert.notEqual(readReceipt(FC_DIR).core.outcome, 'ok',
+    'a control that proved the relevance gate absent must not yield ok')
+})
+test('K02 the refusal is recorded in the BLOCKING refusals gate', () => {
+  assert.ok((readReceipt(FC_DIR).core.gates.refusals || 0) > 0)
+})
+test('K03 the control RAN and the plant was NOT rejected', () => {
+  // That combination is the definition of a failed control: the gate let an irrelevant claim through.
+  const nc = readReceipt(FC_DIR).core.negative_control
+  assert.notEqual(nc.run, false, 'the control must have run')
+  assert.equal(nc.rejected, false, 'the plant must have been ADMITTED for the control to have failed')
+})
+test('K04 the refusal NAMES why no claim in the run is evidenced', () => {
+  const why = (readReceipt(FC_DIR).core.gate_detail?.refusals || [])[0]?.why ?? ''
+  assert.match(why, /no working relevance gate/)
+})
+test('K05 the flag does NOT weaken admission — still the named door', () => {
+  // A demonstration flag that also relaxed AC-7 would prove nothing about the shipped configuration.
+  assert.equal(readReceipt(FC_DIR).core.admission.door, 'named_2_of_3')
+  assert.equal(readReceipt(FC_DIR).core.admission.ac7_demonstrated, true)
+})
+test('K06 a refused run is still a SEALED, verifiable run', () => {
+  assert.equal(verifyReceipt(FC_DIR).ok, true, 'refusal is an outcome, not a corrupt artifact')
+})
+test('K07 the CLI exits 0 — a refused outcome is not a crash', () => {
+  // Conflating an honest refusal with a tool failure teaches a caller to want ok for the wrong reasons.
+  assert.equal(fc.rc, 0, fc.out)
+})
+test('K08 the banner states that a non-ok result IS the demonstration succeeding', () => {
+  assert.match(fc.out, /demonstration succeeding/)
+})
+test('K09 the banner explains the plant is deliberately miscalibrated', () => {
+  assert.match(fc.out, /MISCALIBRATED/)
+})
+test('K10 WITHOUT the flag the same command yields ok — the pair discriminates', () => {
+  assert.equal(readReceipt(PC_DIR).core.outcome, 'ok', pc.out)
+  assert.notEqual(readReceipt(FC_DIR).core.outcome, readReceipt(PC_DIR).core.outcome,
+    'if both outcomes matched, the control would be decorative')
+})
+test('K11 the two runs differ ONLY in the control, not the panel', () => {
+  // Otherwise the outcome difference could be attributed to a different panel rather than the control.
+  assert.deepEqual(readReceipt(FC_DIR).core.admission, readReceipt(PC_DIR).core.admission)
+})
+test('K12 the flag cannot make a run ok under any spelling', () => {
+  // A failure-path flag must be one-way: it can only ever add a blocking gate.
+  for (const args of [['--fail-control'], ['--fail-control', '--fail-control']]) {
+    const d = join(scratch(), 'x')
+    cli(['offline', '--out', d, ...args])
+    assert.notEqual(readReceipt(d).core.outcome, 'ok', `${args.join(' ')} produced ok`)
+  }
+})
+test('K13 the miscalibrated plant genuinely SHARES a token with an excerpt', () => {
+  // The inverse of G14. If the plant shared nothing, tokenOverlap would refuse it, the control would
+  // PASS, and --fail-control would silently demonstrate nothing.
+  const m = SRC.match(/const MISCALIBRATED_CONTROL = \{ claim: '([^']+)'/)
+  assert.ok(m, 'MISCALIBRATED_CONTROL not found')
+  const plant = new Set(m[1].toLowerCase().match(/[a-z]{4,}/g) ?? [])
+  const excerpts = [...SRC.matchAll(/excerpt:\s*'([^']*)'/g)].map((x) => x[1].toLowerCase())
+  const shared = excerpts.flatMap((ex) => (ex.match(/[a-z]{4,}/g) ?? []).filter((t) => plant.has(t)))
+  assert.ok(shared.length > 0, 'the plant shares no token — it would be REJECTED and prove nothing')
+})
+test('K14 --help documents the flag', () => assert.match(cli(['--help']).out, /--fail-control/))
+test('K15 the default path is unaffected — no flag means the calibrated control', () => {
+  assert.equal(readReceipt(PC_DIR).core.negative_control.rejected, true)
+})
 
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)

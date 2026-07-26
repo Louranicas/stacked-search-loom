@@ -1,0 +1,110 @@
+[
+  {
+    "judge": "adversary",
+    "claim": "zellij dump-screen can address a pane by id",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "independent_auditor",
+    "claim": "zellij dump-screen can address a pane by id",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "synthesizer",
+    "claim": "zellij dump-screen can address a pane by id",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "adversary",
+    "claim": "kubernetes requests drive scheduling rather than runtime enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "68e25aac7a151c89",
+        "excerpt": "Requests are used by the scheduler to place Pods on nodes",
+        "text": "kubernetes requests drive scheduling rather than runtime enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "independent_auditor",
+    "claim": "kubernetes requests drive scheduling rather than runtime enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "68e25aac7a151c89",
+        "excerpt": "Requests are used by the scheduler to place Pods on nodes",
+        "text": "kubernetes requests drive scheduling rather than runtime enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "synthesizer",
+    "claim": "kubernetes requests drive scheduling rather than runtime enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "68e25aac7a151c89",
+        "excerpt": "Requests are used by the scheduler to place Pods on nodes",
+        "text": "kubernetes requests drive scheduling rather than runtime enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "synthesizer",
+    "claim": "marsupial migration follows seasonal rainfall",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "adversary",
+    "claim": "marsupial migration follows seasonal rainfall",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "independent_auditor",
+    "claim": "marsupial migration follows seasonal rainfall",
+    "facts_supplied": [
+      {
+        "fact_id": "1835395a0edff711",
+        "excerpt": "The --pane-id flag addresses a pane directly",
+        "text": "zellij dump-screen can address a pane by id"
+      }
+    ],
+    "excerpt_count": 1
+  }
+]

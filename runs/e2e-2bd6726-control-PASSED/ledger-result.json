@@ -1,0 +1,6 @@
+{
+  "ledger": "skipped",
+  "url": null,
+  "recorded_at": "2026-07-26T11:59:32.163Z",
+  "note": "VOLATILE sidecar — the ledger records, it never grades. This value cannot affect outcome or core_sha256. It lives beside the receipt rather than inside it because the POST happens AFTER the atomic rename (risk 5), and rewriting a sealed receipt to add it would make the sealed artifact mutable for the sake of a note."
+}
