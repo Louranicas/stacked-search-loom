@@ -641,6 +641,31 @@ test('G04 the word-split shape is gone from the script itself, not merely out-co
   assert.match(CODE, /grep -Fxq -- "\$path"/)
 })
 
+test('G05 GATE-F7 — no shell variable in this script is READ before it is ASSIGNED', () => {
+  // The defect this generalises: a union loop consumed $DECLARED_MODULES ~20 lines above the line that
+  // assigns it, so it iterated an empty string on every run since it was written. It was deleted (the
+  // union could never affect a verdict, and repairing the ordering would have moved the gate fail-open),
+  // but deleting one instance does not stop the next.
+  //
+  // Asserting the CLASS instead: for each variable the script assigns at top level, its first read must
+  // not precede its first assignment. This is the check that would have caught GATE-F7 on the day it
+  // landed. Comment lines are stripped first — the scar note above quotes the very variable it describes,
+  // and an assertion that cannot tell code from prose forbids documenting the removal (the F10 scar).
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('#'))
+  const assignedAt = new Map()
+  CODE.forEach((line, i) => {
+    const m = line.match(/^([A-Z_][A-Z0-9_]*)=/)
+    if (m && !assignedAt.has(m[1])) assignedAt.set(m[1], i)
+  })
+  const offenders = []
+  for (const [name, assignLine] of assignedAt) {
+    const firstRead = CODE.findIndex((line, i) => i < assignLine
+      && new RegExp(`\\$\\{?${name}\\b`).test(line))
+    if (firstRead !== -1) offenders.push(`${name}: read at line ${firstRead + 1}, assigned at ${assignLine + 1}`)
+  }
+  assert.deepEqual(offenders, [], `use-before-assignment reads an EMPTY value and fails silently:\n${offenders.join('\n')}`)
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`gate-config.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)

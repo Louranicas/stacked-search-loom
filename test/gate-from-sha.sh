@@ -93,23 +93,23 @@ NON_CODE='^(docs/|runs/|\.github/|README|LICENSE|CHANGELOG|justfile|Justfile|\.g
 INVENTORY="$(git -C "$REPO_ROOT" ls-tree -r --name-only "$SHA" \
   | /usr/bin/grep -vE '^test/.*\.test\.mjs$|^test/ac\.mjs$' \
   | /usr/bin/grep -vE "$NON_CODE")"
-# UNION WITH THE DECLARED SET: a path declared in TEST_MAP is in scope BY DEFINITION, whatever its shape,
-# so a module cannot drop out of the inventory just because the exclusion rule did not foresee it. Source
-# says what exists; the declaration can only ADD to that, never shrink it.
-while IFS= read -r _dm; do
-  [ -z "$_dm" ] && continue
-  case "
-$INVENTORY
-" in
-    *"
-$_dm
-"*) : ;;
-    *) INVENTORY="$INVENTORY
-$_dm" ;;
-  esac
-done <<GATE_F1_DECLARED
-$DECLARED_MODULES
-GATE_F1_DECLARED
+# GATE-F7 — A UNION THAT COULD NEVER RUN WAS REMOVED HERE.
+#
+# A loop used to sit at this point claiming "a path declared in TEST_MAP is in scope BY DEFINITION, so a
+# module cannot drop out of the inventory just because the exclusion rule did not foresee it". It read
+# $DECLARED_MODULES, which is not assigned until ~20 lines BELOW. So it iterated an empty string on every
+# run since the day it was written: a comment promising a protection over code that could not deliver it.
+#
+# It was deleted rather than repaired, and the distinction matters. Moving the assignment up was tried and
+# measured: the output was BYTE-IDENTICAL, because INVENTORY's only consumer is the undeclared reconcile,
+# where a declared path passes by definition — so unioning declared paths INTO it can never change a
+# verdict. The union was not just unreachable, it was unnecessary. The one input class where the two
+# orderings differ is the INVENTORY EMPTY refusal below, and there the broken form is the STRICTER one, so
+# "fixing" the ordering would have moved this gate fail-OPEN to satisfy a comment.
+#
+# If a future consumer ever iterates INVENTORY for something other than the declared-membership check, the
+# union becomes genuinely necessary — reinstate it THEN, below the assignment, with a test that fails
+# without it. The ordering invariant itself is now asserted by gate-config.test.mjs (G05).
 if [ -z "$INVENTORY" ]; then
   echo "  INVENTORY EMPTY — git ls-tree found no module-like file in $RESOLVED; refusing to call that clean"
   missing=$((missing + 1))
