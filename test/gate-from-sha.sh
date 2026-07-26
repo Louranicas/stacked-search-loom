@@ -96,7 +96,8 @@ INVENTORY="$(git -C "$REPO_ROOT" ls-tree -r --name-only "$SHA" \
 # UNION WITH THE DECLARED SET: a path declared in TEST_MAP is in scope BY DEFINITION, whatever its shape,
 # so a module cannot drop out of the inventory just because the exclusion rule did not foresee it. Source
 # says what exists; the declaration can only ADD to that, never shrink it.
-for _dm in $DECLARED_MODULES; do
+while IFS= read -r _dm; do
+  [ -z "$_dm" ] && continue
   case "
 $INVENTORY
 " in
@@ -106,7 +107,9 @@ $_dm
     *) INVENTORY="$INVENTORY
 $_dm" ;;
   esac
-done
+done <<GATE_F1_DECLARED
+$DECLARED_MODULES
+GATE_F1_DECLARED
 if [ -z "$INVENTORY" ]; then
   echo "  INVENTORY EMPTY — git ls-tree found no module-like file in $RESOLVED; refusing to call that clean"
   missing=$((missing + 1))
@@ -126,15 +129,19 @@ fi
 # Column 2 of a table row is the module cell; its first backticked token is the path. Nothing outside that
 # cell can now declare anything.
 DECLARED_MODULES="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" | while IFS= read -r _r; do row_module "$_r"; done)"
-for path in $INVENTORY; do
-  found=0
-  for decl in $DECLARED_MODULES; do [ "$decl" = "$path" ] && found=1 && break; done
-  if [ "$found" -eq 0 ]; then
+# GATE-F1: iterate newline-safely and test membership by EXACT WHOLE LINE. `for path in $INVENTORY`
+# word-split a space-containing module path (e.g. `lib/x.mjs y.mjs`) into fragments that each equalled
+# a declared path, so the real undeclared file escaped the reconcile and the gate reported PASS.
+while IFS= read -r path; do
+  [ -z "$path" ] && continue
+  if ! printf '%s\n' "$DECLARED_MODULES" | /usr/bin/grep -Fxq -- "$path"; then
     echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md module-cell row"
     echo "      (a mention in a notes cell is prose, not a declaration — Zen finding.45)"
     missing=$((missing + 1))
   fi
-done
+done <<GATE_F1_INVENTORY
+$INVENTORY
+GATE_F1_INVENTORY
 # AND THE REVERSE DIRECTION — the reconcile is BIDIRECTIONAL (R36).
 # Existence-implies-declared alone still lets a row point at a module that no longer exists: the row reads
 # as coverage, the floor happily runs its suite, and nothing notices the subject is gone. Both directions
