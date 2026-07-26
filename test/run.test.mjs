@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES, factsBudgetShortfalls } from '../lib/run.mjs'
+import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES, factsBudgetShortfalls, jsonlBudgetShortfalls, FACTS_REGISTER, VOID_REGISTER } from '../lib/run.mjs'
 import { FIXTURE_JUDGES } from '../lib/relevance.mjs'
 import { KNOWN_GATES, verifyReceipt } from '../lib/receipt.mjs'
 import { OUTCOMES } from '../lib/schemas.mjs'
@@ -875,16 +875,85 @@ test('HX1f a shortfall lands on `stage_failures`, so `ok` becomes unreachable vi
   assert.equal(s[0].stage, 'seal')
 })
 
-test('HX1g THE WIRING — the seal path actually calls the predicate, before sealReceipt', () => {
-  // zen.28: `admitClaimsProduction` existed, was tested, and nothing called it, so a permissive path
-  // sealed `ok` while the receipt implied the strict policy had run. A predicate with no caller is
-  // exactly that artifact. Order matters too: called after the seal, it could not affect the outcome.
+test('HX1g EVERY .jsonl register this runner writes is censused — no third register slips in', () => {
+  // This test began as "the seal path calls factsBudgetShortfalls" and FAILED when HX-5 generalised the
+  // wiring. It was right to fail: it pinned a call shape, not the invariant. Retargeted to the real one
+  // — the set of registers WRITTEN must equal the set CENSUSED. That is what actually went wrong in
+  // HX-5 (void.jsonl was written on the line below facts.jsonl and censused nowhere), and it is what
+  // would go wrong again the day a third register is added.
   const SRC = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
   const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('*') && !l.trimStart().startsWith('//')).join('\n')
-  const callSite = CODE.indexOf('factsBudgetShortfalls(ledger.size()')
-  const sealSite = CODE.indexOf('sealReceipt(')
-  assert.ok(callSite > 0, 'the seal path must call factsBudgetShortfalls')
-  assert.ok(sealSite > 0 && callSite < sealSite, 'the census must run BEFORE the receipt is sealed')
+  const written = [...CODE.matchAll(/writeFileSync\(join\(tmpDir, '([^']+\.jsonl)'\)/g)].map((m) => m[1]).sort()
+  const censused = [...CODE.matchAll(/file: '([^']+\.jsonl)'/g)].map((m) => m[1]).sort()
+  assert.ok(written.length >= 2, `expected the jsonl registers to be found, got ${written}`)
+  assert.deepEqual(written, censused, 'a register written but not censused can seal an unstackable run')
+  const seal = CODE.indexOf('sealReceipt(')
+  const lastCensus = CODE.lastIndexOf('jsonlBudgetShortfalls(')
+  assert.ok(lastCensus > 0 && lastCensus < seal, 'every census must run BEFORE the receipt is sealed')
+})
+
+// ═══ HX-5 — THE PARITY SWEEP: void.jsonl HAD THE SAME GAP, ONE LINE AWAY ════════════════════════
+//
+// HX-1 censused `facts.jsonl` and shipped. The write of `void.jsonl` is on the ADJACENT line in
+// run.mjs, governed by THREE read-side budgets (VOID_BYTES, MAX_VOIDS, LINE_BYTES) and none on write.
+// Found by running the parity sweep the register recommended: enumerate every door for every declared
+// budget. Fixing one register and not the one beside it is how this defect family propagates.
+
+test('HX5a the void register is censused, not just the facts register', () => {
+  const over = Array.from({ length: PARSE_BUDGETS.MAX_VOIDS + 1 }, () => ({ r: 'x' }))
+  const s = jsonlBudgetShortfalls(VOID_REGISTER, over)
+  assert.ok(s.length >= 1)
+  assert.match(s[0].detail, /void\.jsonl/)
+  assert.match(s[0].detail, new RegExp(`${PARSE_BUDGETS.MAX_VOIDS}-record`))
+})
+
+test('HX5b each register is held to ITS OWN budget, not the other one\'s', () => {
+  // MAX_VOIDS and MAX_FACTS happen to be equal today. If a future edit moves one, a shared-constant
+  // bug would be invisible unless the binding is asserted — so assert the KEY, not the value.
+  assert.equal(FACTS_REGISTER.countKey, 'MAX_FACTS')
+  assert.equal(FACTS_REGISTER.bytesKey, 'FACTS_BYTES')
+  assert.equal(VOID_REGISTER.countKey, 'MAX_VOIDS')
+  assert.equal(VOID_REGISTER.bytesKey, 'VOID_BYTES')
+})
+
+test('HX5c the PER-LINE budget is enforced — both earlier fixes missed it', () => {
+  // stack.mjs:530 and :1275 both refuse a single over-long record, so a register can sit inside its
+  // TOTAL budget and still be unreadable. One oversized row, nothing else.
+  const rows = [{ ok: 1 }, { big: 'x'.repeat(PARSE_BUDGETS.LINE_BYTES + 100) }, { ok: 2 }]
+  const s = jsonlBudgetShortfalls(FACTS_REGISTER, rows)
+  assert.equal(s.length, 1, 'total and count are fine; only the line budget is breached')
+  assert.match(s[0].detail, /line 2 would be \d+ bytes/)
+  assert.match(s[0].detail, /per-record budget/)
+})
+
+test('HX5d a huge register reports the line breach ONCE, not once per record', () => {
+  const rows = Array.from({ length: 200 }, () => ({ big: 'x'.repeat(PARSE_BUDGETS.LINE_BYTES + 10) }))
+  const lineEntries = jsonlBudgetShortfalls(VOID_REGISTER, rows).filter((e) => /per-record budget/.test(e.detail))
+  assert.equal(lineEntries.length, 1, 'a gate census must stay readable')
+})
+
+test('HX5e a healthy register of both kinds yields nothing', () => {
+  assert.deepEqual(jsonlBudgetShortfalls(FACTS_REGISTER, [{ a: 1 }, { b: 2 }]), [])
+  assert.deepEqual(jsonlBudgetShortfalls(VOID_REGISTER, []), [])
+})
+
+test('HX5f the numeric façade and the record form share ONE implementation', () => {
+  // Two functions applying the same budgets by two code paths is the defect this family IS. The façade
+  // must agree with the general form on identical input.
+  const rows = Array.from({ length: 3 }, (_, i) => ({ i }))
+  const bytes = Buffer.byteLength(rows.map((r) => JSON.stringify(r)).join('\n'), 'utf8') + 1
+  assert.deepEqual(factsBudgetShortfalls(rows.length, bytes), jsonlBudgetShortfalls(FACTS_REGISTER, rows))
+})
+
+test('HX5g BOTH registers are wired into the seal path, before sealReceipt', () => {
+  // The HX-1 lesson applied to its own fix: a censused register that nothing calls is not censused.
+  const SRC = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('*') && !l.trimStart().startsWith('//')).join('\n')
+  const facts = CODE.indexOf('jsonlBudgetShortfalls(FACTS_REGISTER')
+  const voids = CODE.indexOf('jsonlBudgetShortfalls(VOID_REGISTER')
+  const seal = CODE.indexOf('sealReceipt(')
+  assert.ok(facts > 0 && voids > 0, 'both registers must be censused')
+  assert.ok(facts < seal && voids < seal, 'both censuses must run BEFORE the receipt is sealed')
 })
 
 const total = passed + failed
