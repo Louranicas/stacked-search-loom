@@ -566,18 +566,20 @@ test('R8.3: the gate does NOT fire on healthy input (both directions, per cmd3 c
   assert.equal(r.voided.length, 0, 'and produce no void entries')
 })
 
-test('Zen R19: verifyAddress:false is NO LONGER a public bypass (fail-closed has no off-switch)', () => {
-  // INVERTED. This asserted that `verifyAddress: false` opts out of address verification — which made
-  // the check a fail-closed DEFAULT rather than a fail-closed GATE. Zen's
-  // STACK-NO-PUBLIC-ADDRESS-VERIFICATION-BYPASS row is right: any caller could disable it and inherit
-  // a forged fact_id, so the guarantee was "on unless you ask otherwise", a much weaker property than
-  // the one the module claims. The public opt-out is gone; only an explicit internal key reaches it.
+test('Zen b081432: NO string key on an exported path can bypass address verification', () => {
+  // STRENGTHENED. My R19 fix renamed the opt-out to `__unsafeSkipAddressVerification` and this test
+  // asserted that renamed key still worked for the internal path. Zen's correction is exact: "NON-OBVIOUS
+  // IS NOT INTERNAL." A caller-constructible string key on an exported function is a public bypass
+  // whatever it is called, so the escape hatch is now a module-private Symbol — which this test cannot
+  // reach, and that is the proof: if a test outside the module could reach it, so could an attacker.
   const forged = { ...F1, fact_id: '0000000000000000' }
-  const withFlag = inheritFacts([forged], { verifyAddress: false })
-  assert.equal(withFlag.facts.length, 0, 'verifyAddress:false must NOT bypass the check any more')
-  assert.equal(withFlag.voided[0].reason, 'fabricated')
-  const internal = inheritFacts([forged], { __unsafeSkipAddressVerification: true })
-  assert.equal(internal.facts.length, 1, 'the internal escape hatch still exists for tests')
+  for (const key of ['verifyAddress', '__unsafeSkipAddressVerification', '__proto__', 'skipAddressVerification']) {
+    const r = inheritFacts([forged], { [key]: true })
+    assert.equal(r.facts.length, 0, `key '${key}' must not bypass the address check`)
+  }
+  const legit = inheritFacts([forged], {})
+  assert.equal(legit.facts.length, 0)
+  assert.equal(legit.voided[0].reason, 'fabricated')
 })
 
 test('with verifyAddress:true the same forged fact is voided as fabricated', () => {

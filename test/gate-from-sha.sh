@@ -97,7 +97,15 @@ case "$RAW" in
     echo "  NOTE: SSL2_TEST_MIN='${SSL2_TEST_MIN:-}' is not a plain decimal; using floor $FLOOR."
     RAW="$FLOOR" ;;
 esac
-RAW=$((10#$RAW))   # normalises 050 -> 50; safe now that RAW is digits-only
+# LENGTH-BOUNDED BEFORE ARITHMETIC (Zen b081432). The digit filter admitted values beyond Bash's
+# signed-64 range, so `$((10#$RAW))` SILENTLY OVERFLOWED — SSL2_TEST_MIN=99999999999999999999 became
+# 7766279631452241919 and only the ceiling check caught it. The outcome was right by luck, not by parse.
+# A grammar that can overflow is not a grammar. 6 digits is far above any real per-module count.
+if [ "${#RAW}" -gt 6 ]; then
+  echo "  NOTE: SSL2_TEST_MIN='${SSL2_TEST_MIN:-}' has ${#RAW} digits — beyond a representable threshold; using floor $FLOOR."
+  RAW="$FLOOR"
+fi
+RAW=$((10#$RAW))   # normalises 050 -> 50; safe now that RAW is digits-only AND length-bounded
 if [ "$RAW" -gt "$CEILING" ]; then
   echo "  NOTE: SSL2_TEST_MIN=$RAW exceeds the sane ceiling $CEILING — unrepresentable thresholds"
   echo "        silently disable the check they claim to tighten. Using floor $FLOOR."

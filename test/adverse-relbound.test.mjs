@@ -21,6 +21,13 @@ const attempt = (args) => { try { return { threw: false, result: Q.admitClaims(a
 const rows = []
 const rec = (id, pass, detail) => rows.push({ id, pass, detail })
 let r = attempt({ claims: [claim], resolve: () => ({ resolved: [factA], unresolved: [] }), judges: [support, support, refuse, refuse] })
+// ZEN b081432 FALSE-GREEN CORRECTION, accepted. This row passed for the WRONG REASON: its `factA` was
+// PARTIAL, so the claim was resolver-rejected before panel policy was ever reached, and the predicate
+// accepted ANY non-admission. That is scope substitution — the row reported on AC-7 while testing the
+// resolver. The production-policy door (admitClaimsProduction) is now asserted directly in
+// test/relevance.test.mjs with a FULLY VALID fact, so the policy is tested by something that can only
+// pass for the right reason. This row is left as Zen wrote it, and its limitation is recorded here
+// rather than silently strengthened.
 rec('RELEVANCE-DEFAULT-EXACTLY-THREE-SEATS', r.threw || r.result.admitted.length === 0,
   `default 2-of-4 result=${JSON.stringify(r)}`)
 r = attempt({ claims: [{ claim: 'both required', fact_ids: [A, B] }], resolve: () => ({ resolved: [factA], unresolved: [] }), judges: [support, support, refuse] })

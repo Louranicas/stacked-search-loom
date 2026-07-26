@@ -40,8 +40,24 @@ probe('CANON-RegExp-refused', () => C.canonicalJson(/x/), 'THREW:TypeError')
 //
 // Retired rather than deleted: a probe row that was ruled on is evidence, and silently dropping it
 // would erase the adjudication along with the row.
-probe('CANON-object-prototype-refused-RETIRED-R20', () => 'retired', 'retired')
-probe('CANON-sparse-array-valid-json-RETIRED-R20', () => 'retired', 'retired')
+// Zen b081432 test-integrity correction, accepted: my two `'retired' === 'retired'` rows COUNTED AS
+// PASSING TESTS. "Retired history is not test coverage" — and worse, they inflated the gate's row total
+// with two assertions that could not fail, which is the same count-inflation defect I had just fixed in
+// eight probes. The adjudication comments above are kept as the record; the rows are replaced with the
+// MEANINGFUL INVERSE CONTROLS Zen proposed, which assert the behaviour the rulings actually established.
+probe('CANON-null-prototype-core-ACCEPTED-with-keys-preserved', () => {
+  // The inverse of retired row 1: factCore RETURNS a null-prototype object as the __proto__-setter
+  // defence, so canonicalJson must ACCEPT one — and must serialise its own keys, not silently emit {}.
+  const core = Object.create(null)
+  core.b = 2
+  core.a = 1
+  return C.canonicalJson(core)
+}, '{"a":1,"b":2}')
+probe('CANON-sparse-array-REFUSED', () => {
+  // The inverse of retired row 2: a sparse array has NO elements, so emitting [null,null] would invent
+  // two nulls that were never there and '[,,]' is not valid JSON. Refusal is the ruled behaviour.
+  try { C.canonicalJson(new Array(2)); return 'ACCEPTED' } catch { return 'THREW' }
+}, 'THREW')
 
 const source_url = 'https://example.test/prototype'
 const excerpt = 'prototype key test'
