@@ -141,7 +141,11 @@ const ACS = [
     // Therefore this may never print GREEN AC-1.c. It stays PROXY until the runner captures the
     // adversary REQUEST payload and asserts the excerpts were actually in it (B2).
     proxyOnly: true,
-    proxyReason: 'asserts the OUTPUT schema; AC-1.c requires observing the adversary INPUT payload',
+    proxyReason: 'asserts the OUTPUT schema; AC-1.c requires observing the adversary INPUT payload'
+      + ' — CLOSED BEHAVIOURALLY in test/run.test.mjs (D01-D07): the runner captures each judge REQUEST'
+      + ' and asserts the excerpts were actually supplied. This row stays PROXY because THIS harness'
+      + ' compares SCHEMAS across v1/v2 and structurally cannot observe a runtime payload; relabelling'
+      + ' it GREEN here would claim a proof this file does not contain.',
   },
   {
     id: 'AC-3',
@@ -243,4 +247,6 @@ console.log(`\nPASS — ${greens} AC(s) GREEN on the contract observable; ${prox
   `${ACS.length - greens - proxies} regression guard(s).`)
 console.log(`SSL2-COUNT ${greens}`)
 console.log('GREEN-CLAIM PROTOCOL (SSL2-R4): only the GREEN rows above may be reported as satisfied ACs.')
-console.log('NOT CLAIMED: AC-1.c (proxy — needs adversary REQUEST capture), AC-2, AC-4, AC-5, AC-6 (need runner + fixtures, B2).')
+console.log('AC-1.c stays PROXY *here* by design — this harness compares schemas and cannot observe a')
+console.log('  runtime payload. Its BEHAVIOURAL closure is test/run.test.mjs D01-D07 (judge REQUESTS')
+console.log('  captured, excerpts asserted). AC-2/4/5/6/7 likewise closed end-to-end in run.test.mjs.')

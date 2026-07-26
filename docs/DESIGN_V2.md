@@ -205,6 +205,14 @@ staleness class this sprint kept finding — including twice in my own work.
 fields. `core` is the hashed region and the only part a verifier can vouch for; preferring a flat
 field would let a tamperer ADD a top-level `outcome` to shadow the hashed one with the hash intact.
 
-**Still not built (see the task table):** the runner `lib/run.mjs`, offline reproducibility end to
-end, the stacked-pair demo, and behavioural AC-1.a/b/c. Everything above is a library the loom does
-not yet call — `stacked-search-loom.js` still carries v1's `dropped: array<string>`.
+| `lib/run.mjs` | **THE RUNNER (W2/T7).** Until it existed, every module here was a library the loom did not call. It addresses the five coach pre-build risks structurally: no outcome bypasses the chokepoint (`assertGateCoverage` refuses an unrecognised gate), `void_count` is asserted against its own register before sealing, the adversary REQUEST payload is captured (closing AC-1.c), `--offline` swaps exactly one injected function, and run directories are written to `.tmp-<runId>` and renamed once flushed. | `test/run.test.mjs` (75) |
+
+**NOW PROVEN END TO END** (previously "not built"): AC-5 offline-rerun hash identity *with a negative
+control that a changed excerpt does move the hash*; AC-6 a stacked pair through the real runner on both
+sides, refusing a tampered or missing upstream and never laundering a degraded one; AC-7 an
+irrelevant-but-real citation refused by a RELEVANCE gate while a fabricated one is attributed to the
+RESOLVER; AC-1.a/b/c behaviourally, via captured judge requests carrying verbatim excerpts.
+
+**Still not done:** `stacked-search-loom.js` itself is untouched — the v1 Workflow script still carries
+`dropped: array<string>`. The runner is a parallel, tested path; migrating the v1 entry point onto it is
+the next wave, and until then v1 remains what a user actually invokes.
