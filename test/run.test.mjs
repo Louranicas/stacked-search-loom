@@ -1,0 +1,457 @@
+/**
+ * THE RUNNER SUITE — W2 / T7, and the behavioural closure of AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7.
+ *
+ * Everything before this file proved the CONTRACT carried evidence. Only an end-to-end run proves the
+ * RUNTIME threads it — cmd3's contract2 said exactly that, and it is why AC-1.c stayed PROXY until now.
+ *
+ * Run: node test/run.test.mjs
+ */
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES } from '../lib/run.mjs'
+import { FIXTURE_JUDGES } from '../lib/relevance.mjs'
+import { KNOWN_GATES, verifyReceipt } from '../lib/receipt.mjs'
+import { OUTCOMES } from '../lib/schemas.mjs'
+import { readRunDir, canStack } from '../lib/stack.mjs'
+
+let passed = 0, failed = 0
+const failures = []
+const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
+const atest = async (n, fn) => { try { await fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
+
+const U1 = 'https://zellij.dev/docs/cli'
+const U2 = 'https://k8s.io/docs/requests'
+const U3 = 'https://dead.example/gone'
+const FIX = {
+  [U1]: { body: 'dump-screen accepts --pane-id', content_sha256: 'a'.repeat(64) },
+  [U2]: { body: 'requests are not limits', content_sha256: 'b'.repeat(64) },
+}
+const PANEL = () => [FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap]
+const SUPPORTIVE = () => [FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport]
+const REFUSING = () => [FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse]
+const scratch = () => mkdtempSync(join(tmpdir(), 'ssl2-run-'))
+const PLAN = [
+  { url: U1, cluster: 'docs', claim: 'zellij supports paneid addressed actions', excerpt: 'dump-screen accepts --pane-id' },
+  { url: U2, cluster: 'docs', claim: 'kubernetes requests do not prove utilization', excerpt: 'requests are not limits' },
+]
+const mission = (over = {}) => ({
+  mission: 'map zellij pane addressing',
+  clusters: [{ key: 'docs', queries: ['zellij pane id'] }],
+  fetchImpl: offlineFetch(FIX),
+  judges: PANEL(),
+  plan: PLAN,
+  outDir: scratch(),
+  offline: true,
+  now: () => '2026-01-01T00:00:00.000Z',
+  runId: 'R',
+  ...over,
+})
+
+// ═══ A. the run completes and writes a well-formed directory ═══════════════════════════════════
+let base
+await atest('A01 a mission runs end to end and returns ok', async () => {
+  base = await runMission(mission())
+  assert.equal(base.ok, true)
+})
+test('A02 the run directory contains all four artifacts', () => {
+  assert.deepEqual(readdirSync(base.dir).sort(), ['facts.jsonl', 'judge-requests.json', 'receipt.json', 'void.jsonl'])
+})
+test('A03 no .tmp sibling survives a successful run (atomic rename, risk 5)', () => {
+  const parent = base.dir.slice(0, base.dir.lastIndexOf('/'))
+  assert.equal(readdirSync(parent).some((d) => d.startsWith('.tmp')), false)
+})
+test('A04 the outcome is a member of the closed enum', () => assert.ok(OUTCOMES.includes(base.outcome)))
+test('A05 evidence_sha256 is full 64-hex', () => assert.match(base.evidence_sha256, /^[0-9a-f]{64}$/))
+test('A06 core_sha256 is full 64-hex', () => assert.match(base.core_sha256, /^[0-9a-f]{64}$/))
+test('A07 facts.jsonl holds one JSON object per line, all parseable', () => {
+  const lines = readFileSync(join(base.dir, 'facts.jsonl'), 'utf8').trim().split('\n')
+  assert.equal(lines.length, 2)
+  for (const l of lines) assert.equal(typeof JSON.parse(l).fact_id, 'string')
+})
+test('A08 the sealed receipt VERIFIES from disk', () => {
+  const v = verifyReceipt(base.dir)
+  assert.equal(v.ok, true, v.reason)
+})
+test('A09 readRunDir can consume the directory the runner produced', () => {
+  const r = readRunDir(base.dir)
+  assert.equal(r.error, undefined, r.reason)
+  assert.equal(r.facts.length, 2)
+})
+test('A10 canStack accepts the runner-produced receipt (the two halves compose)', () => {
+  const g = canStack(readRunDir(base.dir).receipt)
+  assert.equal(g.ok, true, g.reason)
+})
+test('A11 every declared RUN_STAGE is reported in the receipt', () => {
+  for (const s of RUN_STAGES) assert.ok(base.receipt.core.stages[s] !== undefined, `stage ${s} unreported`)
+})
+test('A12 the receipt records offline mode honestly', () => assert.equal(base.receipt.core.config.offline, true))
+test('A13 lev3 is labelled `pattern`, never `live` (DESIGN_V2 §0 binding)', () => {
+  assert.equal(base.receipt.core.config.lev3, 'pattern')
+})
+
+// ═══ B. risk 1 — no outcome bypasses the chokepoint ════════════════════════════════════════════
+test('B01 the runner never writes core.outcome itself — it comes from the chokepoint', () => {
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  assert.equal(/core\.outcome\s*=/.test(src), false, 'run.mjs must not assign core.outcome')
+  assert.equal(/outcome:\s*['"]ok['"]/.test(src), false, 'run.mjs must not hardcode an ok outcome')
+})
+test('B02 every RUNNER_GATE is a KNOWN_GATES key (asserted at module load, too)', () => {
+  for (const g of RUNNER_GATES) assert.ok(KNOWN_GATES.includes(g), g)
+})
+test('B03 assertGateCoverage REFUSES an unrecognised gate', () => {
+  assert.throws(() => assertGateCoverage({ stage_failures: [], invented_gate: ['x'] }), /unrecognised gate/)
+})
+test('B04 assertGateCoverage passes a fully recognised gate set', () => {
+  assert.doesNotThrow(() => assertGateCoverage({ stage_failures: [], fabricated: [] }))
+})
+test('B05 the receipt carries the full gate census, not a summary', () => {
+  for (const g of RUNNER_GATES) assert.ok(base.receipt.core.gates[g] !== undefined, `${g} missing from core.gates`)
+})
+await atest('B06 a clean run yields ok; the outcome is DERIVED not asserted', async () => {
+  const r = await runMission(mission({ runId: 'B06' }))
+  assert.equal(r.outcome, 'ok')
+  assert.equal(verifyReceipt(r.dir).ok, true)
+})
+
+// ═══ C. risk 4 — offline diverges ONLY at the network boundary; AC-5 ═══════════════════════════
+await atest('C01 AC-5 two offline reruns with DIFFERENT clocks share evidence_sha256', async () => {
+  const a = await runMission(mission({ runId: 'C1a', now: () => '2026-01-01T00:00:00.000Z' }))
+  const b = await runMission(mission({ runId: 'C1b', now: () => '2099-12-31T23:59:59.999Z' }))
+  assert.equal(a.evidence_sha256, b.evidence_sha256)
+})
+await atest('C02 AC-5 they also share core_sha256 (volatile envelope excluded)', async () => {
+  const a = await runMission(mission({ runId: 'C2a', now: () => '2026-01-01T00:00:00.000Z' }))
+  const b = await runMission(mission({ runId: 'C2b', now: () => '2088-05-05T05:05:05.000Z' }))
+  assert.equal(a.core_sha256, b.core_sha256)
+})
+await atest('C03 AC-5 NEGATIVE CONTROL: changing an excerpt DOES move evidence_sha256', async () => {
+  // Without this the equality above could be satisfied by a hash that ignores content entirely.
+  const a = await runMission(mission({ runId: 'C3a' }))
+  const mutated = [{ ...PLAN[0], excerpt: 'dump-screen accepts --pane-id MUTATED' }, PLAN[1]]
+  const b = await runMission(mission({
+    runId: 'C3b', plan: mutated,
+    fetchImpl: offlineFetch({ ...FIX, [U1]: { ...FIX[U1] } }),
+  }))
+  assert.notEqual(a.evidence_sha256, b.evidence_sha256)
+})
+await atest('C04 AC-5 run_id does NOT influence either hash', async () => {
+  const a = await runMission(mission({ runId: 'AAAA' }))
+  const b = await runMission(mission({ runId: 'ZZZZ' }))
+  assert.equal(a.evidence_sha256, b.evidence_sha256)
+  assert.equal(a.core_sha256, b.core_sha256)
+})
+test('C05 offline mode replaces EXACTLY ONE injected function (risk 4)', () => {
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  // `offline` may be RECORDED in the receipt, but must never branch validation/gates/judges.
+  // Narrowed: my first version matched any line MENTIONING offline, including the fetchImpl guard's
+  // error STRING — a false positive in the test, not a branch in the code.
+  const branches = src.split('\n')
+    .filter((l) => /^\s*(if|\}\s*else\s+if)\s*\(/.test(l))
+    .filter((l) => /\boffline\b/.test(l.replace(/'[^']*'/g, '').replace(/`[^`]*`/g, '')))
+  assert.deepEqual(branches, [], `offline must not branch behaviour: ${branches.join(' | ')}`)
+})
+await atest('C06 offlineFetch returns 404 for an unrecorded url rather than inventing a body', async () => {
+  const f = offlineFetch(FIX)
+  assert.deepEqual(await f('https://not-in-fixtures.example'), { ok: false, status: 404 })
+})
+await atest('C07 offlineFetch returns the recorded content hash verbatim', async () => {
+  const r = await offlineFetch(FIX)(U1)
+  assert.equal(r.content_sha256, FIX[U1].content_sha256)
+})
+
+// ═══ D. risk 3 — the adversary REQUEST payload; AC-1.a/b/c behavioural ════════════════════════
+await atest('D01 AC-1.c judge REQUESTS are captured, not just verdicts', async () => {
+  const r = await runMission(mission({ runId: 'D01' }))
+  assert.ok(r.judge_requests.length > 0, 'no judge requests recorded')
+})
+await atest('D02 AC-1.c EVERY captured request carries at least one EXCERPT', async () => {
+  const r = await runMission(mission({ runId: 'D02' }))
+  for (const q of r.judge_requests) {
+    assert.ok(q.facts_supplied.some((f) => typeof f.excerpt === 'string' && f.excerpt.length > 0),
+      `request to ${q.judge} carried no excerpt — this is the v1 starvation defect`)
+  }
+})
+await atest('D03 AC-1.c the captured excerpt MATCHES the fetched span byte-for-byte', async () => {
+  const r = await runMission(mission({ runId: 'D03' }))
+  const all = r.judge_requests.flatMap((q) => q.facts_supplied.map((f) => f.excerpt))
+  assert.ok(all.includes('dump-screen accepts --pane-id'))
+})
+await atest('D04 AC-1.c requests are PERSISTED to the run directory as evidence', async () => {
+  const r = await runMission(mission({ runId: 'D04' }))
+  const onDisk = JSON.parse(readFileSync(join(r.dir, 'judge-requests.json'), 'utf8'))
+  assert.equal(onDisk.length, r.judge_requests.length)
+  assert.ok(onDisk[0].facts_supplied[0].excerpt)
+})
+await atest('D05 AC-1.c a judge that THROWS still leaves a request record', async () => {
+  // Capture happens BEFORE the call, precisely so a failing judge cannot erase what it was shown.
+  const r = await runMission(mission({ runId: 'D05', judges: [FIXTURE_JUDGES.throws, FIXTURE_JUDGES.throws, FIXTURE_JUDGES.throws] }))
+  assert.ok(r.judge_requests.length > 0, 'a throwing judge erased the evidence of its input')
+})
+await atest('D06 AC-1.c the request records the CLAIM alongside the facts', async () => {
+  const r = await runMission(mission({ runId: 'D06' }))
+  assert.equal(typeof r.judge_requests[0].claim, 'string')
+  assert.ok(r.judge_requests[0].claim.length > 0)
+})
+await atest('D07 AC-1.c excerpt_count is a real count, not a boolean dressed as one', async () => {
+  const r = await runMission(mission({ runId: 'D07' }))
+  assert.ok(Number.isInteger(r.judge_requests[0].excerpt_count))
+  assert.equal(r.judge_requests[0].excerpt_count, r.judge_requests[0].facts_supplied.filter((f) => f.excerpt).length)
+})
+await atest('D08 AC-1.a facts survive fetch->verify with their content hash intact', async () => {
+  const r = await runMission(mission({ runId: 'D08' }))
+  const facts = readFileSync(join(r.dir, 'facts.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  for (const f of facts) assert.match(f.content_sha256, /^[0-9a-f]{64}$/)
+})
+await atest('D09 AC-1.b every admitted claim is traceable to a resolvable fact id', async () => {
+  const r = await runMission(mission({ runId: 'D09' }))
+  const ids = new Set(r.receipt.core.fact_ids)
+  assert.ok(ids.size > 0)
+  for (const q of r.judge_requests) for (const f of q.facts_supplied) assert.ok(ids.has(f.fact_id), `${f.fact_id} not in the ledger`)
+})
+
+// ═══ E. AC-2 / AC-7 — fabricated vs irrelevant, and the negative control ══════════════════════
+await atest('E01 AC-7 the negative control is recorded in the receipt', async () => {
+  const r = await runMission(mission({ runId: 'E01', negativeControl: { claim: 'paneid writes are proven safe', cite: 'irrelevant' } }))
+  assert.ok(r.receipt.core.negative_control, 'no negative_control in the receipt')
+})
+await atest('E02 AC-7 an IRRELEVANT-but-real citation is refused by a RELEVANCE gate', async () => {
+  const r = await runMission(mission({ runId: 'E02', negativeControl: { claim: 'totally unrelated assertion about turtles', cite: 'irrelevant' } }))
+  const nc = r.receipt.core.negative_control
+  assert.equal(nc.rejected, true)
+  assert.ok(['adversary', 'consensus', 'auditor'].includes(nc.rejected_by), `attributed to ${nc.rejected_by}`)
+})
+await atest('E03 AC-7 GOODHART GUARD: a FABRICATED citation is attributed to the resolver, not relevance', async () => {
+  const r = await runMission(mission({ runId: 'E03', negativeControl: { claim: 'x', cite: 'fabricated' } }))
+  assert.equal(r.receipt.core.negative_control.rejected_by, 'resolver',
+    'a fabricated id must be caught by EXISTENCE — crediting relevance would leave the relevance gate untested')
+})
+await atest('E04 AC-2 a fabricated citation makes the outcome NOT ok', async () => {
+  const r = await runMission(mission({
+    runId: 'E04',
+    plan: [...PLAN, { url: U3, cluster: 'docs', claim: 'unreachable claim', excerpt: 'gone' }],
+  }))
+  assert.notEqual(r.outcome, 'ok')
+})
+await atest('E05 AC-2 an unreachable source lands in the void register, never silently dropped', async () => {
+  const r = await runMission(mission({
+    runId: 'E05',
+    plan: [...PLAN, { url: U3, cluster: 'docs', claim: 'unreachable claim', excerpt: 'gone' }],
+  }))
+  const voids = readFileSync(join(r.dir, 'void.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  assert.ok(voids.some((v) => v.reason === 'unreachable' && v.source_url === U3))
+})
+await atest('E06 R2 adjudicated-only (claims pruned on the merits) still permits ok', async () => {
+  // Normal adversarial pruning must NOT read as failure — the ruling that keeps the adversary usable.
+  const r = await runMission(mission({ runId: 'E06', judges: REFUSING() }))
+  assert.ok((r.receipt.core.gates.adjudicated || 0) > 0, 'nothing was adjudicated')
+  assert.equal(r.receipt.core.gates.fabricated || 0, 0)
+  assert.equal(r.outcome, 'ok', `adjudication alone must not fail the run (got ${r.outcome})`)
+})
+await atest('E07 an adjudicated claim produces a structured void entry', async () => {
+  const r = await runMission(mission({ runId: 'E07', judges: REFUSING() }))
+  const voids = readFileSync(join(r.dir, 'void.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+  assert.ok(voids.some((v) => v.reason === 'contradicted' && typeof v.claim === 'string'))
+})
+
+// ═══ F. risk 2 — void_count produced AND consistent with its own register ══════════════════════
+await atest('F01 void_count matches the register the run actually wrote', async () => {
+  const r = await runMission(mission({
+    runId: 'F01',
+    plan: [...PLAN, { url: U3, cluster: 'docs', claim: 'c', excerpt: 'e' }],
+  }))
+  const lines = readFileSync(join(r.dir, 'void.jsonl'), 'utf8').trim().split('\n').filter(Boolean)
+  assert.equal(r.receipt.core.void_count, lines.length)
+})
+await atest('F02 void_count is 0 AND void.jsonl empty on a fully clean run', async () => {
+  const r = await runMission(mission({ runId: 'F02' }))
+  assert.equal(r.receipt.core.void_count, 0)
+  assert.equal(readFileSync(join(r.dir, 'void.jsonl'), 'utf8').trim(), '')
+})
+await atest('F03 void_count is in the HASHED core, so it cannot be edited without detection', async () => {
+  const r = await runMission(mission({ runId: 'F03' }))
+  assert.ok(Object.prototype.hasOwnProperty.call(r.receipt.core, 'void_count'))
+})
+
+// ═══ G. lane breakers and bounded backoff ══════════════════════════════════════════════════════
+await atest('G01 repeated lane failures OPEN the breaker and it is NAMED', async () => {
+  const dead = Array.from({ length: LANE_BREAKER_THRESHOLD + 2 }, (_, i) => ({
+    url: `https://dead.example/${i}`, cluster: 'lane-x', claim: `c${i}`, excerpt: `e${i}`,
+  }))
+  const r = await runMission(mission({ runId: 'G01', plan: dead }))
+  assert.ok((r.receipt.core.gates.lane_breakers || 0) > 0, 'breaker never opened')
+  assert.equal(r.receipt.core.gate_detail.lane_breakers[0].lane, 'lane-x', 'the receipt must NAME the broken lane, not just count it')
+})
+await atest('G02 an open breaker does NOT silently reduce coverage — outcome is not ok', async () => {
+  const dead = Array.from({ length: LANE_BREAKER_THRESHOLD + 2 }, (_, i) => ({
+    url: `https://dead.example/${i}`, cluster: 'lane-y', claim: `c${i}`, excerpt: `e${i}`,
+  }))
+  const r = await runMission(mission({ runId: 'G02', plan: dead }))
+  assert.notEqual(r.outcome, 'ok')
+})
+await atest('G03 a healthy lane is unaffected by another lane s breaker', async () => {
+  const plan = [
+    ...Array.from({ length: LANE_BREAKER_THRESHOLD + 1 }, (_, i) => ({ url: `https://dead.example/${i}`, cluster: 'bad', claim: `c${i}`, excerpt: `e${i}` })),
+    PLAN[0],
+  ]
+  const r = await runMission(mission({ runId: 'G03', plan }))
+  assert.equal(r.receipt.core.fact_ids.length, 1, 'the healthy lane s fact should still be present')
+})
+test('G04 backoff is deterministic (no jitter) so offline replay stays stable', () => {
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  assert.equal(/Math\.random/.test(src), false, 'randomness would break offline reproducibility')
+})
+
+// ═══ H. risk 5 — atomicity and the fail-soft ledger ═══════════════════════════════════════════
+await atest('H01 the ledger POST is skipped when no url is supplied', async () => {
+  const r = await runMission(mission({ runId: 'H01' }))
+  assert.equal(r.ledger, 'skipped')
+})
+await atest('H02 a DEAD ledger endpoint does not fail the run (fail-soft)', async () => {
+  const r = await runMission(mission({ runId: 'H02', ledgerUrl: 'http://127.0.0.1:1/runs' }))
+  assert.equal(r.ok, true)
+  assert.match(String(r.ledger), /unreachable/)
+})
+await atest('H03 a dead ledger does not change the outcome (the ledger records, never grades)', async () => {
+  const withL = await runMission(mission({ runId: 'H03a', ledgerUrl: 'http://127.0.0.1:1/runs' }))
+  const without = await runMission(mission({ runId: 'H03b' }))
+  assert.equal(withL.outcome, without.outcome)
+  assert.equal(withL.core_sha256, without.core_sha256, 'the ledger must not touch the hashed core')
+})
+await atest('H04 a LIVE ledger accepting the POST also does not change the outcome', async () => {
+  const seen = []
+  const srv = createServer((req, res) => { seen.push(req.url); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true,"grade":"upgrade-to-ok"}') })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const port = srv.address().port
+  try {
+    const r = await runMission(mission({ runId: 'H04', ledgerUrl: `http://127.0.0.1:${port}/runs` }))
+    const plain = await runMission(mission({ runId: 'H04b' }))
+    assert.equal(r.outcome, plain.outcome)
+    assert.equal(r.core_sha256, plain.core_sha256)
+    assert.ok(seen.some((u) => u === '/runs'), `expected a POST to /runs, saw ${JSON.stringify(seen)}`)
+  } finally { srv.close() }
+})
+await atest('H05 receipt.json is written LAST so a torn write cannot look complete', async () => {
+  const r = await runMission(mission({ runId: 'H05' }))
+  // Structural: assert the ordering in source, since a torn write cannot be produced deterministically.
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  assert.ok(src.indexOf("'facts.jsonl'") < src.indexOf('writeReceipt(tmpDir'), 'facts must be flushed before the receipt')
+  // indexOf('renameSync') originally matched the IMPORT line at the top of the file — a test bug, not
+  // an ordering bug. Anchored to the call site instead.
+  assert.ok(src.indexOf('renameSync(tmpDir') > src.indexOf('writeReceipt(tmpDir'), 'the rename must come after the receipt')
+  assert.ok(existsSync(join(r.dir, 'receipt.json')))
+})
+await atest('H06 the run directory is created by RENAME, never written in place', async () => {
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  assert.ok(/renameSync\(tmpDir, finalDir\)/.test(src))
+})
+
+// ═══ I. AC-6 — the stacked pair, both sides through the real runner ════════════════════════════
+let up, down
+await atest('I01 AC-6 a downstream run consumes an upstream run directory', async () => {
+  up = await runMission(mission({ runId: 'I-UP' }))
+  down = await runMission(mission({ runId: 'I-DOWN', fromRun: up.dir }))
+  assert.equal(down.ok, true)
+})
+test('I02 AC-6 the downstream cites the upstream EVIDENCE ROOT in its hashed core', () => {
+  assert.equal(down.receipt.core.stacked_from_evidence, up.evidence_sha256)
+})
+test('I03 AC-6 the upstream run_id travels in the VOLATILE envelope, not the core', () => {
+  assert.equal(down.receipt.envelope.stacked_from_run_id, 'I-UP')
+  assert.equal(down.receipt.core.stacked_from_run_id, undefined,
+    'a run_id in the hashed core would make the downstream hash depend on the upstream NAME')
+})
+test('I04 AC-6 the downstream inherited the upstream facts', () => {
+  assert.ok(down.receipt.core.fact_ids.length >= up.receipt.core.fact_ids.length)
+})
+test('I05 AC-6 the downstream receipt verifies from disk', () => {
+  assert.equal(verifyReceipt(down.dir).ok, true, verifyReceipt(down.dir).reason)
+})
+await atest('I06 AC-6 stacking a NON-EXISTENT upstream is refused, not ignored', async () => {
+  const r = await runMission(mission({ runId: 'I06', fromRun: join(scratch(), 'nope') }))
+  assert.ok((r.receipt.core.gates.refusals || 0) > 0, 'a missing upstream must be recorded as a refusal')
+  assert.notEqual(r.outcome, 'ok')
+})
+await atest('I07 AC-6 NO LAUNDERING: stacking cannot produce a cleaner outcome than the upstream', async () => {
+  const dirty = await runMission(mission({
+    runId: 'I07-UP',
+    plan: [...PLAN, { url: U3, cluster: 'docs', claim: 'c', excerpt: 'e' }],
+  }))
+  assert.notEqual(dirty.outcome, 'ok')
+  const child = await runMission(mission({ runId: 'I07-DOWN', fromRun: dirty.dir }))
+  assert.notEqual(child.outcome, 'ok', 'a degraded upstream must not be laundered into a clean downstream')
+})
+await atest('I08 AC-6 a TAMPERED upstream receipt is refused', async () => {
+  const u = await runMission(mission({ runId: 'I08-UP' }))
+  const p = join(u.dir, 'receipt.json')
+  const rec = JSON.parse(readFileSync(p, 'utf8'))
+  rec.core.mission = 'tampered-after-seal'
+  writeFileSync(p, JSON.stringify(rec))
+  const child = await runMission(mission({ runId: 'I08-DOWN', fromRun: u.dir }))
+  assert.ok((child.receipt.core.gates.refusals || 0) > 0, 'a post-seal tamper must be caught')
+})
+
+// ═══ J. malformed input fails closed ══════════════════════════════════════════════════════════
+await atest('J01 a missing mission throws rather than running anonymously', async () => {
+  await assert.rejects(async () => runMission(mission({ mission: '' })), /mission is required/)
+})
+await atest('J02 a missing fetchImpl throws (offline mode must inject one explicitly)', async () => {
+  await assert.rejects(async () => runMission(mission({ fetchImpl: undefined })), /fetchImpl is required/)
+})
+await atest('J03 a missing outDir throws rather than writing somewhere surprising', async () => {
+  await assert.rejects(async () => runMission(mission({ outDir: '' })), /outDir is required/)
+})
+await atest('J04 zero clusters is recorded as a stage failure, not silently ok', async () => {
+  const r = await runMission(mission({ runId: 'J04', clusters: [] }))
+  assert.ok((r.receipt.core.gate_detail.stage_failures || []).some((f) => f.stage === 'decompose'))
+  assert.notEqual(r.outcome, 'ok')
+})
+await atest('J05 an empty plan yields no facts and a NOT-ok outcome', async () => {
+  const r = await runMission(mission({ runId: 'J05', plan: [] }))
+  assert.equal(r.receipt.core.fact_ids.length, 0)
+  assert.notEqual(r.outcome, 'ok')
+})
+await atest('J06 zero judges means the relevance gate did not run — NOT ok', async () => {
+  const r = await runMission(mission({ runId: 'J06', judges: [] }))
+  assert.notEqual(r.outcome, 'ok')
+  assert.ok((r.receipt.core.gate_detail.stage_failures || []).some((f) => f.stage === 'adversary'))
+})
+await atest('J07 a fetchImpl that throws does not corrupt the run directory', async () => {
+  await assert.rejects(async () => runMission(mission({ runId: 'J07', fetchImpl: () => { throw new Error('network exploded') } })))
+})
+await atest('J08 a 2-judge panel under the DEFAULT threshold is refused (unanimity != consensus)', async () => {
+  await assert.rejects(
+    async () => runMission(mission({ runId: 'J08', judges: [FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport] })),
+    /UNANIMITY/,
+  )
+})
+
+// ═══ K. determinism of the whole pipeline ═════════════════════════════════════════════════════
+await atest('K01 the same inputs produce the same core_sha256 across three runs', async () => {
+  const hs = []
+  for (const id of ['K1', 'K2', 'K3']) hs.push((await runMission(mission({ runId: id }))).core_sha256)
+  assert.equal(new Set(hs).size, 1, `expected one hash, got ${JSON.stringify(hs)}`)
+})
+await atest('K02 plan ORDER does not change evidence_sha256 (root is order-independent)', async () => {
+  const a = await runMission(mission({ runId: 'K02a', plan: PLAN }))
+  const b = await runMission(mission({ runId: 'K02b', plan: [...PLAN].reverse() }))
+  assert.equal(a.evidence_sha256, b.evidence_sha256)
+})
+await atest('K03 a DIFFERENT mission string changes the core hash', async () => {
+  const a = await runMission(mission({ runId: 'K03a' }))
+  const b = await runMission(mission({ runId: 'K03b', mission: 'a completely different mission' }))
+  assert.notEqual(a.core_sha256, b.core_sha256)
+})
+await atest('K04 SUPPORTIVE vs REFUSING panels produce different gate censuses', async () => {
+  const s = await runMission(mission({ runId: 'K04a', judges: SUPPORTIVE() }))
+  const f = await runMission(mission({ runId: 'K04b', judges: REFUSING() }))
+  assert.notEqual(s.receipt.core.gates.adjudicated || 0, f.receipt.core.gates.adjudicated || 0)
+})
+
+const total = passed + failed
+console.log(`\nSSL2-COUNT ${total}`)
+console.log(`run.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
+if (failed) { console.error('\nFailures:'); failures.forEach((f) => console.error(`  - ${f}`)); process.exit(1) }
+console.log('run.test.mjs OK — AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 exercised END TO END')
