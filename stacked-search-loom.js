@@ -134,7 +134,10 @@ const MISSION_SOURCE = _argTopic ? 'args' : (_missionTopic ? 'CONFIG' : 'none')
 const _trivial = (t) => !t || t.replace(/[\s\p{P}]+/gu, '').length < 2
 const MODE = A.mode === 'pulse' ? 'pulse' : 'full'
 const SESSION_DATE = (A.sessionDate && String(A.sessionDate).trim()) || (MISSION_DATE && MISSION_DATE.trim()) || 'UNKNOWN (recency checks must say so rather than guess)'
-const TARGET_CLUSTERS = A.clusterCount || (MODE === 'pulse' ? 3 : 6)
+// E1: `A.clusterCount ||` was uncapped — a caller-supplied count fanned out without bound (each
+// cluster costs a scout + fetch + verify agent). Clamp to a hard ceiling; the default is unchanged.
+const MAX_CLUSTERS = 12
+const TARGET_CLUSTERS = Math.max(1, Math.min(Number(A.clusterCount) || (MODE === 'pulse' ? 3 : 6), MAX_CLUSTERS))
 const MAX_SOURCES = A.maxSourcesPerCluster || (MODE === 'pulse' ? 3 : 6)
 const SEED_CLUSTERS = Array.isArray(A.clusters) ? A.clusters
   : (Array.isArray(MISSION_CLUSTERS) ? MISSION_CLUSTERS : null)   // optional clusters to CRITIQUE

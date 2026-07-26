@@ -441,7 +441,10 @@ test('H03 the gate walks bin/ as well as lib/', () => {
   assert.match(gate, /bin\/\*\.mjs/, 'a directory the gate never walks cannot be held to any standard')
 })
 test('H04 this suite reports a machine-readable count', () => {
-  assert.match(readFileSync(join(HERE, 'frontdoor.test.mjs'), 'utf8'), /SSL2-COUNT/)
+  // GATE-F6: this asserted /SSL2-COUNT/ against its OWN SOURCE, so deleting the real emit line still
+  // passed (mutation-proven) — this very assertion contains the token. Assert the EMIT STATEMENT.
+  assert.match(readFileSync(join(HERE, 'frontdoor.test.mjs'), 'utf8'), /console\.log\([^)]*SSL2-COUNT/,
+    'the suite must actually EMIT the marker the gate parses, not merely mention it')
 })
 
 // ═══ J. bin/ssl2-explain.mjs — the admission diagnostic ═════════════════════════════════════════

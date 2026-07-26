@@ -524,7 +524,10 @@ test('I02 the map row names THIS suite', () => {
   assert.match(row, /test\/workflow-conformance\.test\.mjs/)
 })
 test('I03 this suite reports a machine-readable count', () => {
-  assert.match(readFileSync(join(HERE, 'workflow-conformance.test.mjs'), 'utf8'), /SSL2-COUNT/)
+  // GATE-F6: matching /SSL2-COUNT/ anywhere in its own source passed even with the real emit line
+  // deleted (this very assertion mentions the token). Assert the EMIT STATEMENT, not a mention.
+  assert.match(readFileSync(join(HERE, 'workflow-conformance.test.mjs'), 'utf8'), /console\.log\([^)]*SSL2-COUNT/,
+    'the suite must actually EMIT the marker the gate parses, not merely mention it')
 })
 
 // ═══ W4 · finding.35 — THE ENTRY POINT MUST NOT DROP THE EVIDENCE CHAIN ═════════════════════════

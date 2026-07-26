@@ -249,7 +249,10 @@ EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs 
 # CHECKS IS NOT A GATE. The required SET is therefore asserted, not merely iterated.
 missing_red=0
 for _er in $EXPECTED_RED; do
-  if [ ! -f "$WORK/test/$_er" ] && [ ! -f "$WORK/$_er" ]; then
+  # GATE-F2: two flat -f probes disagreed with the suite loop's RECURSIVE discovery, so a probe moved
+  # into test/<subdir>/ read as DELETED — flipping a legitimate PASS-WITH-BLOCKERS (rc=2) into FAIL.
+  # Ask the same question the suite loop asks: does a file with this basename exist anywhere under test/?
+  if [ -z "$(/usr/bin/find "$WORK/test" -type f -name "$_er" -print -quit 2>/dev/null)" ] && [ ! -f "$WORK/$_er" ]; then
     echo "  DELETED EXPECTED-RED PROBE: $_er is in the required set but absent from $RESOLVED"
     echo "      Removing a red probe removes its failure AND its merge block. The defect it encoded is"
     echo "      not fixed by deleting the thing that detects it."
