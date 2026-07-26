@@ -318,19 +318,50 @@ const VERIFY_SCHEMA = {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['name', 'url', 'kind', 'what_it_is', 'reachable', 'confidence', 'fetch_status', 'version_sensitive', 'fact_ids', 'content_sha256'],
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+        // DECLARED DIVERGENCE FROM lib/schemas.mjs — and a correction of my own previous commit.
+        //
+        // Last commit I required `fact_ids` (16-hex, resolvable) and `content_sha256` here, copying the
+        // library contract wholesale. BOTH ARE UNSATISFIABLE IN THIS RUNTIME:
+        //   · there is no ledger in a workflow — nothing mints or resolves a fact id (0 occurrences of
+        //     mintFactId/createLedger/facts.jsonl in this file);
+        //   · the sandbox has no crypto, so neither this script nor an agent can compute a sha256.
+        // An LLM asked for a field it cannot compute produces a PLAUSIBLE VALUE. So the effect of that
+        // requirement was to mandate fabricated evidence pointers — hex that addresses nothing, and a
+        // hash of nothing — in the name of a contract about not fabricating evidence. Requiring what
+        // cannot be computed does not raise the bar; it converts a missing field into a fake one, which
+        // is strictly worse because it looks like provenance.
+        //
+        // AC-1.a asks that the verified resource still carry its EVIDENCE across the verify boundary.
+        // What this runtime can honestly carry is the evidence ITSELF: `key_facts` (the extracted claims)
+        // and `excerpt` (a verbatim span a reader can check against the live URL). That is weaker than a
+        // content address and stronger than an invented one, and the difference is stated rather than
+        // papered over.
+        //
+        // AC-1's ORDERING CONSTRAINT is what this closes: `key_facts` was REQUIRED at fetch (line ~246)
+        // and BANNED here by additionalProperties:false, so the citation critic had to DROP the evidence
+        // text it was just given. That is the second of v1's two strips, and it was still live — fixing
+        // `dropped` last commit did nothing about it. cmd3 warned in the contract that widening the
+        // synthesis projection while this ban stood would be a FALSE GREEN; the same applies to
+        // migrating the void register while it stood.
+        // ─────────────────────────────────────────────────────────────────────────────────────────
+        required: ['name', 'url', 'kind', 'what_it_is', 'reachable', 'confidence', 'fetch_status', 'version_sensitive', 'key_facts', 'excerpt'],
         properties: {
           name: { type: 'string' }, url: { type: 'string' }, kind: { type: 'string' },
           what_it_is: { type: 'string' }, reachable: { type: 'boolean' }, confidence: { type: 'number' },
           fetch_status: { type: 'string' }, version_sensitive: { type: 'boolean' },
-          // AC-1.b: a verified resource must carry RESOLVABLE ledger ids. `minItems: 1` and a resolver
-          // prove EXISTENCE, never SUPPORT — relevance is the adversary's job, not this schema's.
-          fact_ids: {
-            type: 'array', minItems: 1, uniqueItems: true,
-            items: { type: 'string', pattern: FACT_ID_PATTERN },
-            description: 'resolvable ledger ids; unique and hex-shaped',
+          // AC-1.a — THE EVIDENCE CROSSES THE BOUNDARY. Carried through from fetch, not re-derived.
+          key_facts: {
+            type: 'array', minItems: 1,
+            items: { type: 'string' },
+            description: 'the extracted claims, carried through from fetch — never dropped at verify',
           },
-          content_sha256: { type: 'string' },
+          // A VERBATIM span. The reader-checkable substitute for a content address in a runtime that
+          // cannot compute one: it can be found in the live page or it cannot.
+          excerpt: {
+            type: 'string',
+            description: 'verbatim span from the source supporting key_facts — never paraphrased',
+          },
         },
       },
     },
@@ -499,10 +530,12 @@ const clusterResults = await pipeline(
       `${VOID_REASONS.join(' | ')}. A void recorded as prose cannot be resolved, counted, or ingested by a ` +
       `downstream loom — it would be quarantined. Include 'claim' when reason=fabricated.\n` +
       `Down-weight confidence for anything still FOOTER-ONLY after retry. ` +
-      `Preserve fetch_status + version_sensitive on each verified item, and carry its fact_ids ` +
-      `(16-lowercase-hex ledger ids, at least one, unique) plus content_sha256 of the fetched body. ` +
-      `fact_ids prove the evidence EXISTS; they do not assert it supports anything — relevance is the ` +
-      `adversary's call, not yours.\n${retry}\n${list}\n\n` +
+      `Preserve fetch_status + version_sensitive on each verified item, and CARRY THROUGH its key_facts ` +
+      `from the fetch step — do not drop, summarise or re-derive them; the evidence must survive this ` +
+      `boundary. Add one 'excerpt': a VERBATIM span from the page supporting those key_facts, copied ` +
+      `exactly and never paraphrased, so a reader can find it in the live source. ` +
+      `Do NOT invent ids or hashes: this runtime cannot compute a content address, and a plausible one ` +
+      `is worse than none because it looks like provenance.\n${retry}\n${list}\n\n` +
       `Return verified resources in 'verified', and every rejection as a structured entry in 'void_register'.`,
       { agentType: 'architect-scout', phase: 'Citation Verify', label: `verify:${c.key}`, schema: VERIFY_SCHEMA },
     )

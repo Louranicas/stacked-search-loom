@@ -56,6 +56,16 @@ const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.
 const HERE = dirname(fileURLToPath(import.meta.url))
 const WF_PATH = join(HERE, '..', 'stacked-search-loom.js')
 const WF = readFileSync(WF_PATH, 'utf8')
+/**
+ * The workflow with `//` comment lines removed.
+ *
+ * REACHABILITY IS A PROPERTY OF CODE, NOT PROSE. Twice now a check has fired on a comment that NAMES the
+ * thing it forbids: E02 on the note explaining why `dropped` was removed, and D09 on the note recording
+ * that `mintFactId` does not exist here. Both were true reports of false problems, and both would have
+ * made documenting an absence impossible — precisely the documentation most worth having. Any assertion
+ * of the form "X is not reachable" must therefore read this, not `WF`.
+ */
+const WF_CODE = WF.split('\n').filter((l) => !l.trimStart().startsWith('//') && !l.trimStart().startsWith('*')).join('\n')
 
 /**
  * Extract a top-level `const NAME = <literal>` or `function NAME(...)  {...}` from the workflow source
@@ -283,54 +293,86 @@ test('C12 an extra field on an entry is refused', () => {
 test('D01 top-level required matches the SSOT', () => {
   sameShape(extract('VERIFY_SCHEMA').required, [...SSOT_VERIFY.required])
 })
-test('D02 the verified-item required set matches the SSOT', () => {
-  assert.deepEqual(
-    [...extract('VERIFY_SCHEMA').properties.verified.items.required].sort(),
-    [...SSOT_VERIFY.properties.verified.items.required].sort(),
-  )
+/**
+ * The fields the workflow DELIBERATELY does not carry, and cannot.
+ *
+ * A declared divergence must be CLOSED — exactly these, for exactly this reason — or "declared
+ * divergence" becomes a place to park anything that would otherwise fail conformance. D08 asserts the
+ * set is complete, and D09/D10 assert the JUSTIFICATION is still true rather than merely written down.
+ */
+const DIVERGENT = ['fact_ids', 'content_sha256']
+/** What the workflow carries instead: the evidence itself, not a pointer to it. */
+const SUBSTITUTES = ['key_facts', 'excerpt']
+
+test('D02 the required set is the SSOT set minus the divergence plus the substitutes', () => {
+  const wf = [...extract('VERIFY_SCHEMA').properties.verified.items.required].sort()
+  const expected = [...SSOT_VERIFY.properties.verified.items.required]
+    .filter((f) => !DIVERGENT.includes(f))
+    .concat(SUBSTITUTES)
+    .sort()
+  sameShape(wf, expected)
 })
-test('D03 a verified item must carry fact_ids (AC-1.b)', () => {
-  assert.ok(extract('VERIFY_SCHEMA').properties.verified.items.required.includes('fact_ids'))
+test('D03 key_facts is REQUIRED — the evidence crosses the verify boundary (AC-1.a)', () => {
+  // THE ORDERING CONSTRAINT cmd3 made binding. `key_facts` was required at fetch and BANNED here by
+  // additionalProperties:false, so the citation critic had to drop the evidence text it was just given.
+  // That is the second of v1's two strips and it was still live after the void-register migration.
+  assert.ok(extract('VERIFY_SCHEMA').properties.verified.items.required.includes('key_facts'))
 })
-test('D04 fact_ids has minItems 1 — an unsourced resource is not verified', () => {
-  assert.equal(extract('VERIFY_SCHEMA').properties.verified.items.properties.fact_ids.minItems, 1)
+test('D04 key_facts has minItems 1 — an empty evidence array is not evidence', () => {
+  assert.equal(extract('VERIFY_SCHEMA').properties.verified.items.properties.key_facts.minItems, 1)
 })
-test('D05 fact_ids requires uniqueItems — one id twice is not two citations', () => {
-  assert.equal(extract('VERIFY_SCHEMA').properties.verified.items.properties.fact_ids.uniqueItems, true)
+test('D05 excerpt is REQUIRED — a verbatim span a reader can check', () => {
+  assert.ok(extract('VERIFY_SCHEMA').properties.verified.items.required.includes('excerpt'))
 })
-test('D06 fact_ids items carry the id pattern, not a bare string', () => {
-  assert.equal(
-    extract('VERIFY_SCHEMA').properties.verified.items.properties.fact_ids.items.pattern,
-    SSOT_PATTERNS.FACT_ID,
-  )
+test('D06 fact_ids is ABSENT, and the absence is DECLARED with a reason', () => {
+  // Requiring an id this runtime cannot mint does not raise the bar — it converts a missing field into a
+  // FAKE one, because an LLM asked for a value it cannot compute produces a plausible one.
+  const items = extract('VERIFY_SCHEMA').properties.verified.items
+  assert.equal('fact_ids' in items.properties, false)
+  assert.match(WF, /DECLARED DIVERGENCE FROM lib\/schemas\.mjs/)
 })
-test('D07 minItems/uniqueItems agree with the SSOT', () => {
-  const wf = extract('VERIFY_SCHEMA').properties.verified.items.properties.fact_ids
-  const ss = SSOT_VERIFY.properties.verified.items.properties.fact_ids
-  assert.equal(wf.minItems, ss.minItems)
-  assert.equal(wf.uniqueItems, ss.uniqueItems)
+test('D07 content_sha256 is ABSENT for the same stated reason', () => {
+  assert.equal('content_sha256' in extract('VERIFY_SCHEMA').properties.verified.items.properties, false)
+  assert.match(WF, /the sandbox has no crypto/)
 })
-test('D08 a verified item must carry content_sha256', () => {
-  assert.ok(extract('VERIFY_SCHEMA').properties.verified.items.required.includes('content_sha256'))
+test('D08 the divergence is CLOSED — no OTHER SSOT field is silently missing', () => {
+  // Without this, one justified omission licenses every future one.
+  const wf = extract('VERIFY_SCHEMA').properties.verified.items.required
+  const missing = SSOT_VERIFY.properties.verified.items.required.filter((f) => !wf.includes(f))
+  sameShape([...missing].sort(), [...DIVERGENT].sort(),
+    'a field diverges from the SSOT without being declared')
 })
-test('D09 void_register is an ARRAY OF OBJECTS, not of strings', () => {
+test('D09 the justification is TRUE: the workflow has no ledger to resolve an id against', () => {
+  // The divergence rests on a factual claim about the runtime. Assert the FACT, not the sentence — if
+  // someone later adds a ledger, this fires and the divergence must be re-argued.
+  for (const t of ['mintFactId', 'createLedger', 'facts.jsonl']) {
+    assert.equal(WF_CODE.includes(t), false, `${t} now exists — the no-ledger justification no longer holds`)
+  }
+})
+test('D10 the justification is TRUE: no hash primitive is reachable in the sandbox', () => {
+  assert.equal(/createHash|node:crypto|\bsha256\s*\(/.test(WF_CODE), false,
+    'a hash primitive now exists — content_sha256 may be satisfiable and the divergence must be re-argued')
+})
+test('D11 void_register is an ARRAY OF OBJECTS, not of strings', () => {
   const items = extract('VERIFY_SCHEMA').properties.void_register.items
   assert.equal(items.type, 'object', 'this is the exact v1 defect: items were strings')
 })
-test('D10 void_register items are the workflow VOID_ENTRY_SCHEMA', () => {
+test('D12 void_register items are the workflow VOID_ENTRY_SCHEMA', () => {
   sameShape(
     extract('VERIFY_SCHEMA').properties.void_register.items.required,
     extract('VOID_ENTRY_SCHEMA').required,
   )
 })
-test('D11 additionalProperties is false on the verify envelope', () => {
+test('D13 additionalProperties is false on the verify envelope', () => {
   assert.equal(extract('VERIFY_SCHEMA').additionalProperties, false)
 })
-test('D12 the verified-item property key set matches the SSOT', () => {
-  assert.deepEqual(
-    Object.keys(extract('VERIFY_SCHEMA').properties.verified.items.properties).sort(),
-    Object.keys(SSOT_VERIFY.properties.verified.items.properties).sort(),
-  )
+test('D14 every declared property is also required (no silently-optional evidence)', () => {
+  const items = extract('VERIFY_SCHEMA').properties.verified.items
+  sameShape(Object.keys(items.properties).sort(), [...items.required].sort())
+})
+test('D15 key_facts is carried THROUGH from fetch, where it is also required', () => {
+  // If fetch stopped requiring it, "carry it through" would be satisfiable by carrying nothing.
+  assert.ok(extract('FETCH_SCHEMA').properties.resources.items.required.includes('key_facts'))
 })
 
 // ═══ E. the PROMPT must agree with the SCHEMA ═══════════════════════════════════════════════════
@@ -363,12 +405,19 @@ test('E05 the prompt names the required entry fields', () => {
   }
 })
 test('E06 the prompt requires claim when reason=fabricated', () => assert.match(verifyPrompt, /fabricated/))
-test('E07 the prompt asks for fact_ids', () => assert.match(verifyPrompt, /fact_ids/))
-test('E08 the prompt asks for content_sha256', () => assert.match(verifyPrompt, /content_sha256/))
-test('E09 the prompt states fact_ids prove EXISTENCE, not support', () => {
-  // AC-7's whole point. A prompt that implied otherwise would teach the agent to treat a citation as a
-  // relevance verdict, which is the defect v2 exists to close.
-  assert.match(verifyPrompt, /do not assert it supports|EXIST/i)
+test('E07 the prompt says to CARRY THROUGH key_facts, not re-derive them', () => {
+  assert.match(verifyPrompt, /key_facts/)
+  assert.match(verifyPrompt, /do not drop, summarise or re-derive/)
+})
+test('E08 the prompt asks for a VERBATIM excerpt, never paraphrased', () => {
+  assert.match(verifyPrompt, /VERBATIM/)
+  assert.match(verifyPrompt, /never paraphrased/)
+})
+test('E09 the prompt FORBIDS inventing ids or hashes', () => {
+  // The prompt is where fabrication is actually invited or refused. Asking an agent for a value it
+  // cannot compute is how a fake content address gets into a record that reads as provenance.
+  assert.match(verifyPrompt, /Do NOT invent ids or hashes/)
+  assert.match(verifyPrompt, /worse than none because it looks like provenance/)
 })
 test('E10 the prompt explains WHY prose is refused (resolvable/countable/ingestable)', () => {
   assert.match(verifyPrompt, /quarantined|cannot be resolved/)
@@ -400,9 +449,9 @@ test('F06 the register is built before the return that uses it', () => {
 test('G01 the workflow has no import statements (the constraint is real)', () => {
   // If this ever fails, the duplication is no longer forced and the copies should be replaced by an
   // import — the conformance tests above would then be the wrong solution to a solved problem.
-  assert.equal(/^import\s/m.test(WF), false)
+  assert.equal(/^import\s/m.test(WF_CODE), false)
 })
-test('G02 the workflow has no require() calls either', () => assert.equal(/\brequire\(/.test(WF), false))
+test('G02 the workflow has no require() calls either', () => assert.equal(/\brequire\(/.test(WF_CODE), false))
 test('G03 it declares itself a workflow via a meta export', () => assert.match(WF, /^export const meta = \{/m))
 test('G04 meta carries the fields the Workflow tool requires', () => {
   for (const f of ['name:', 'description:', 'phases:']) assert.match(WF, new RegExp(f))
