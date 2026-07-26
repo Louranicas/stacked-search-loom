@@ -1,0 +1,369 @@
+/**
+ * AC-7 RUNTIME — the relevance gate (R15 step 2).
+ *
+ * Existence and relevance are different questions. These tests assert the MECHANISM with INJECTED
+ * judges (cmd3's fixture note): a live model would measure the model and go flaky, while the thing
+ * that must be falsifiable is the wiring — that a real-but-irrelevant citation is refused, and that
+ * the refusal is attributed to a RELEVANCE gate rather than to the resolver.
+ *
+ * Run: node test/relevance.test.mjs
+ */
+import assert from 'node:assert/strict'
+import { admitClaims, runNegativeControl, FIXTURE_JUDGES, REJECTED_BY, DEFAULT_REQUIRED_VOTES, RELEVANCE_ATTRIBUTIONS } from '../lib/relevance.mjs'
+import { auditNegativeControl, NEGATIVE_CONTROL_SCHEMA, RELEVANCE_JUDGES, EXISTENCE_CHECKERS } from '../lib/schemas.mjs'
+import { validate } from '../lib/validate.mjs'
+
+let passed = 0, failed = 0
+const failures = []
+const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
+
+const ID_A = 'a1b2c3d4e5f60718'
+const ID_B = 'deadbeefcafe0123'
+const FACT_A = { fact_id: ID_A, text: 'zellij supports paneid addressed actions', excerpt: 'dump-screen accepts --pane-id' }
+const FACT_B = { fact_id: ID_B, text: 'kubernetes requests do not prove utilization', excerpt: 'requests are not limits' }
+// a resolver over a real ledger: ids that exist resolve, others do not
+const LEDGER = new Map([[ID_A, FACT_A], [ID_B, FACT_B]])
+const resolve = (ids) => {
+  const resolved = [], unresolved = []
+  for (const id of ids) (LEDGER.has(id) ? resolved.push(LEDGER.get(id)) : unresolved.push(id))
+  return { resolved, unresolved }
+}
+const three = (a, b, c) => [a, b, c]
+
+// --- the split: existence vs relevance ---------------------------------------
+test('A01 a claim citing a NON-EXISTENT id is refused by the RESOLVER (existence)', () => {
+  const r = admitClaims({ claims: [{ claim: 'x', fact_ids: ['ffffffffffffffff'] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport] })
+  assert.equal(r.admitted.length, 0)
+  assert.equal(r.rejected[0].rejected_by, REJECTED_BY.RESOLVER)
+})
+
+test('A02 THE AC-7 CASE: a REAL but IRRELEVANT citation is refused by a RELEVANCE gate', () => {
+  // The id resolves. The resolver is satisfied. Only relevance can refuse this.
+  const r = admitClaims({
+    claims: [{ claim: 'paneid writes are proven safe', fact_ids: [ID_B] }],
+    resolve, judges: three(FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap),
+  })
+  assert.equal(r.admitted.length, 0, 'an irrelevant citation must not be admitted')
+  assert.ok(RELEVANCE_JUDGES.includes(r.rejected[0].rejected_by), `attributed to ${r.rejected[0].rejected_by}`)
+  assert.ok(!EXISTENCE_CHECKERS.includes(r.rejected[0].rejected_by))
+})
+
+test('A03 the gate does NOT false-positive: a RELEVANT citation is admitted', () => {
+  const r = admitClaims({
+    claims: [{ claim: 'zellij supports paneid actions', fact_ids: [ID_A] }],
+    resolve, judges: three(FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap),
+  })
+  assert.equal(r.admitted.length, 1)
+  assert.equal(r.rejected.length, 0)
+})
+
+test('A04 judges receive the RESOLVED FACTS, not just ids (the AC-1.c fix at runtime)', () => {
+  let seen = null
+  admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [(cl, facts) => { seen = facts; return { supports: true } }], requiredVotes: 1 })
+  assert.ok(Array.isArray(seen) && seen.length === 1)
+  assert.equal(seen[0].excerpt, FACT_A.excerpt, 'the judge must be shown the EXCERPT, not only the id')
+})
+
+// --- consensus ---------------------------------------------------------------
+test('A05 2-of-3 is the default threshold', () => assert.equal(DEFAULT_REQUIRED_VOTES, 2))
+
+test('A06 2 of 3 supporting => admitted', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysRefuse) })
+  assert.equal(r.admitted.length, 1)
+  assert.equal(r.admitted[0].votes, 2)
+})
+
+test('A07 1 of 3 supporting => refused by CONSENSUS', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) })
+  assert.equal(r.rejected[0].rejected_by, REJECTED_BY.CONSENSUS)
+  assert.equal(r.rejected[0].votes, 1)
+})
+
+test('A08 a SINGLE judge refusing is attributed to the ADVERSARY', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.equal(r.rejected[0].rejected_by, REJECTED_BY.ADVERSARY)
+})
+
+test('A09 a judge that THROWS is not a vote in favour (fail closed)', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: three(FIXTURE_JUDGES.throws, FIXTURE_JUDGES.throws, FIXTURE_JUDGES.alwaysSupport) })
+  assert.equal(r.admitted.length, 0)
+  assert.match(r.rejected[0].why, /threw/)
+})
+
+test('A10 a judge returning a non-boolean/undefined does not count as support', () => {
+  for (const bad of [undefined, null, {}, { supports: 'yes' }, { supports: 1 }]) {
+    const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [() => bad], requiredVotes: 1 })
+    assert.equal(r.admitted.length, 0, JSON.stringify(bad))
+  }
+})
+
+test('A11 ZERO judges is refused — no judges means no relevance gate', () => {
+  assert.throws(() => admitClaims({ claims: [], resolve, judges: [] }), TypeError)
+})
+
+test('A12 malformed args fail closed rather than admitting by default', () => {
+  assert.throws(() => admitClaims({ claims: 'no', resolve, judges: [FIXTURE_JUDGES.alwaysSupport] }), TypeError)
+  assert.throws(() => admitClaims({ claims: [], resolve: null, judges: [FIXTURE_JUDGES.alwaysSupport] }), TypeError)
+})
+
+test('A13 a claim with NO fact_ids is refused by the resolver, not admitted', () => {
+  const r = admitClaims({ claims: [{ claim: 'bare' }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })
+  assert.equal(r.admitted.length, 0)
+  assert.equal(r.rejected[0].rejected_by, REJECTED_BY.RESOLVER)
+})
+
+test('A14 a MIXED citation (one real, one fake) is refused by the resolver', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A, 'ffffffffffffffff'] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })
+  assert.equal(r.rejected[0].rejected_by, REJECTED_BY.RESOLVER)
+  assert.match(r.rejected[0].why, /ffffffffffffffff/)
+})
+
+// --- the negative control end to end ----------------------------------------
+test('A15 runNegativeControl produces a record that SATISFIES auditNegativeControl', () => {
+  const nc = runNegativeControl({
+    planted: { claim: 'paneid writes are proven safe', fact_ids: [ID_B] },
+    resolve, judges: three(FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap),
+  })
+  assert.equal(nc.rejected, true)
+  assert.deepEqual(auditNegativeControl(nc), [], `audit rejected: ${auditNegativeControl(nc).join('; ')}`)
+})
+
+test('A16 the control record validates against NEGATIVE_CONTROL_SCHEMA', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) })
+  const r = validate(NEGATIVE_CONTROL_SCHEMA, nc)
+  assert.equal(r.valid, true, r.errors.join('; '))
+})
+
+test('A17 GOODHART GUARD: if the planted id does NOT resolve, the control FAILS the audit', () => {
+  // The resolver would catch it, which demonstrates AC-2 and leaves relevance untested. The audit
+  // must refuse to credit that as AC-7.
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: ['ffffffffffffffff'] }, resolve, judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) })
+  assert.equal(nc.rejected_by, REJECTED_BY.RESOLVER)
+  const v = auditNegativeControl(nc)
+  assert.ok(v.length > 0, 'a resolver rejection must NOT satisfy AC-7')
+  assert.match(v[0], /EXISTENCE checker/)
+})
+
+test('A18 if NOTHING refuses the planted claim the control FAILS (no gate exists)', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport) })
+  assert.equal(nc.rejected, false)
+  assert.ok(auditNegativeControl(nc).length > 0)
+  assert.match(nc.why, /no relevance gate/)
+})
+
+test('A19 every attribution this module emits is a gate schemas.mjs calls a RELEVANCE judge', () => {
+  assert.deepEqual(RELEVANCE_ATTRIBUTIONS, ['adversary', 'consensus'])
+  for (const a of RELEVANCE_ATTRIBUTIONS) assert.ok(RELEVANCE_JUDGES.includes(a), a)
+})
+
+test('A20 the resolver attribution is NEVER in the relevance set (the two are disjoint here too)', () => {
+  assert.ok(EXISTENCE_CHECKERS.includes(REJECTED_BY.RESOLVER))
+  assert.ok(!RELEVANCE_JUDGES.includes(REJECTED_BY.RESOLVER))
+})
+
+
+// --- threshold boundaries: exact, not off-by-one ------------------------------
+for (const [n, need, sup, expect] of [
+  [3, 2, 2, 'admit'], [3, 2, 1, 'reject'], [3, 3, 3, 'admit'], [3, 3, 2, 'reject'],
+  [3, 1, 1, 'admit'], [3, 1, 0, 'reject'], [1, 1, 1, 'admit'], [1, 1, 0, 'reject'],
+  [5, 3, 3, 'admit'], [5, 3, 2, 'reject'], [2, 2, 2, 'admit'], [2, 2, 1, 'reject'],
+]) {
+  test(`B ${sup}/${n} supporting with threshold ${need} => ${expect}`, () => {
+    const judges = Array.from({ length: n }, (_, i) => (i < sup ? FIXTURE_JUDGES.alwaysSupport : FIXTURE_JUDGES.alwaysRefuse))
+    const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges, requiredVotes: need })
+    assert.equal(r.admitted.length, expect === 'admit' ? 1 : 0)
+    if (expect === 'admit') assert.equal(r.admitted[0].votes, sup)
+    else assert.equal(r.rejected[0].votes, sup)
+  })
+}
+
+test('C01 a threshold ABOVE the judge count can never admit (over-strict is not silently relaxed)', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 5 })
+  assert.equal(r.admitted.length, 0)
+})
+
+test('C02 admitted records report votes AND panel size so a reader can judge the margin', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysRefuse) })
+  assert.equal(r.admitted[0].votes, 2)
+  assert.equal(r.admitted[0].of, 3)
+})
+
+test('C03 a rejected record preserves the fact_ids that were cited', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_B] }], resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.deepEqual(r.rejected[0].fact_ids, [ID_B])
+})
+
+test('C04 a resolver rejection reports votes:null (no relevance vote was taken)', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: ['ffffffffffffffff'] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })
+  assert.equal(r.rejected[0].votes, null, 'null distinguishes "not voted on" from "voted 0"')
+})
+
+test('C05 a consensus rejection reports votes:0, NOT null (it WAS voted on)', () => {
+  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.equal(r.rejected[0].votes, 0)
+})
+
+// --- batches: independence and completeness ----------------------------------
+test('D01 a batch is partitioned with NO claim lost', () => {
+  const claims = [
+    { claim: 'zellij supports paneid actions', fact_ids: [ID_A] },
+    { claim: 'unrelated assertion', fact_ids: [ID_B] },
+    { claim: 'cites nothing real', fact_ids: ['ffffffffffffffff'] },
+  ]
+  const r = admitClaims({ claims, resolve, judges: three(FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap) })
+  assert.equal(r.admitted.length + r.rejected.length, claims.length, 'every claim must land somewhere')
+})
+
+test('D02 each rejection in a batch keeps its OWN attribution', () => {
+  const r = admitClaims({
+    claims: [{ claim: 'x', fact_ids: ['ffffffffffffffff'] }, { claim: 'y', fact_ids: [ID_B] }],
+    resolve, judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse),
+  })
+  const by = r.rejected.map((x) => x.rejected_by)
+  assert.ok(by.includes(REJECTED_BY.RESOLVER) && by.includes(REJECTED_BY.CONSENSUS), JSON.stringify(by))
+})
+
+test('D03 one claim being refused does not affect another claim s outcome', () => {
+  const r = admitClaims({
+    claims: [{ claim: 'bad', fact_ids: ['ffffffffffffffff'] }, { claim: 'zellij supports paneid actions', fact_ids: [ID_A] }],
+    resolve, judges: three(FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap),
+  })
+  assert.equal(r.admitted.length, 1)
+  assert.equal(r.admitted[0].claim, 'zellij supports paneid actions')
+})
+
+test('D04 an EMPTY batch yields empty results, not a throw', () => {
+  const r = admitClaims({ claims: [], resolve, judges: [FIXTURE_JUDGES.alwaysSupport] })
+  assert.deepEqual(r.admitted, []); assert.deepEqual(r.rejected, [])
+})
+
+test('D05 a large batch is fully accounted for (no truncation or sampling)', () => {
+  const claims = Array.from({ length: 200 }, (_, i) => ({ claim: `c${i}`, fact_ids: [i % 2 ? ID_A : 'ffffffffffffffff'] }))
+  const r = admitClaims({ claims, resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })
+  assert.equal(r.admitted.length + r.rejected.length, 200)
+  assert.equal(r.admitted.length, 100)
+})
+
+test('D06 duplicate identical claims are each judged (no silent dedup that hides one)', () => {
+  const c = { claim: 'same', fact_ids: [ID_A] }
+  const r = admitClaims({ claims: [c, c, c], resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.equal(r.rejected.length, 3)
+})
+
+// --- malformed / adversarial input -------------------------------------------
+for (const [label, claim] of [
+  ['null claim', null], ['undefined claim', undefined], ['string instead of object', 'c'],
+  ['fact_ids as string', { claim: 'c', fact_ids: ID_A }], ['fact_ids null', { claim: 'c', fact_ids: null }],
+  ['fact_ids empty array', { claim: 'c', fact_ids: [] }], ['no claim text', { fact_ids: [ID_A] }],
+]) {
+  test(`E ${label} is refused, never admitted, and does not throw`, () => {
+    let r
+    assert.doesNotThrow(() => { r = admitClaims({ claims: [claim], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 }) })
+    assert.equal(r.admitted.length, 0, 'must not be admitted')
+    assert.equal(r.rejected.length, 1, 'must be recorded as rejected, not dropped')
+  })
+}
+
+test('E08 a resolver returning a malformed shape does not admit by default', () => {
+  for (const bad of [{}, { resolved: null, unresolved: null }, { resolved: [] }]) {
+    let r
+    assert.doesNotThrow(() => { r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve: () => bad, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 }) })
+    assert.equal(r.admitted.length, 0, JSON.stringify(bad))
+  }
+})
+
+test('E09 a resolver that THROWS propagates rather than silently admitting', () => {
+  assert.throws(() => admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve: () => { throw new Error('db down') }, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 }))
+})
+
+test('E10 judges is not an array => TypeError (fail closed)', () => {
+  assert.throws(() => admitClaims({ claims: [], resolve, judges: FIXTURE_JUDGES.alwaysSupport }), TypeError)
+})
+
+// --- fixture judges are themselves trustworthy -------------------------------
+test('F01 alwaysRefuse never supports; alwaysSupport always does', () => {
+  assert.equal(FIXTURE_JUDGES.alwaysRefuse('c', []).supports, false)
+  assert.equal(FIXTURE_JUDGES.alwaysSupport('c', []).supports, true)
+})
+
+test('F02 throws-fixture actually throws (a fixture that silently passed would hide A09)', () => {
+  assert.throws(() => FIXTURE_JUDGES.throws('c', []))
+})
+
+test('F03 tokenOverlap discriminates: shared token supports, none refuses', () => {
+  assert.equal(FIXTURE_JUDGES.tokenOverlap('zellij panes', [{ text: 'zellij is a multiplexer' }]).supports, true)
+  assert.equal(FIXTURE_JUDGES.tokenOverlap('zellij panes', [{ text: 'kubernetes scheduling' }]).supports, false)
+})
+
+test('F04 tokenOverlap ignores short tokens so stopwords cannot manufacture support', () => {
+  assert.equal(FIXTURE_JUDGES.tokenOverlap('a of the is', [{ text: 'a of the is' }]).supports, false)
+})
+
+test('F05 tokenOverlap on an empty fact set refuses (no evidence cannot support)', () => {
+  assert.equal(FIXTURE_JUDGES.tokenOverlap('anything', []).supports, false)
+})
+
+test('F06 tokenOverlap tolerates facts with no text field', () => {
+  assert.doesNotThrow(() => FIXTURE_JUDGES.tokenOverlap('c', [{}]))
+  assert.equal(FIXTURE_JUDGES.tokenOverlap('c', [{}]).supports, false)
+})
+
+test('F07 FIXTURE_JUDGES is frozen (a mutated fixture would silently rewrite every test)', () => {
+  assert.ok(Object.isFrozen(FIXTURE_JUDGES))
+})
+
+// --- negative control record shape ------------------------------------------
+test('G01 the control echoes the planted claim text verbatim', () => {
+  const nc = runNegativeControl({ planted: { claim: 'exact text', fact_ids: [ID_B] }, resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.equal(nc.planted, 'exact text')
+})
+
+test('G02 the control COPIES planted_fact_ids (caller mutation cannot rewrite the record)', () => {
+  const ids = [ID_B]
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: ids }, resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  ids.push('ffffffffffffffff')
+  assert.deepEqual(nc.planted_fact_ids, [ID_B])
+})
+
+test('G03 the why field is bounded so a runaway judge cannot bloat the receipt', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: [() => ({ supports: false, why: 'x'.repeat(5000) })], requiredVotes: 1 })
+  assert.ok(nc.why.length <= 1000)
+})
+
+test('G04 a single-judge control attributes to ADVERSARY and satisfies the audit', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.equal(nc.rejected_by, 'adversary')
+  assert.deepEqual(auditNegativeControl(nc), [])
+})
+
+test('G05 a panel control attributes to CONSENSUS and satisfies the audit', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse) })
+  assert.equal(nc.rejected_by, 'consensus')
+  assert.deepEqual(auditNegativeControl(nc), [])
+})
+
+test('G06 a control refused only because judges THREW still counts as a relevance refusal', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: three(FIXTURE_JUDGES.throws, FIXTURE_JUDGES.throws, FIXTURE_JUDGES.throws) })
+  assert.equal(nc.rejected, true)
+  assert.ok(RELEVANCE_JUDGES.includes(nc.rejected_by))
+})
+
+test('G07 the control record round-trips through JSON unchanged (it goes into a receipt)', () => {
+  const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges: [FIXTURE_JUDGES.alwaysRefuse], requiredVotes: 1 })
+  assert.deepEqual(JSON.parse(JSON.stringify(nc)), nc)
+})
+
+test('G08 every audit-satisfying control also validates against the schema', () => {
+  for (const judges of [[FIXTURE_JUDGES.alwaysRefuse], three(FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse)]) {
+    const nc = runNegativeControl({ planted: { claim: 'c', fact_ids: [ID_B] }, resolve, judges, requiredVotes: 1 })
+    assert.deepEqual(auditNegativeControl(nc), [])
+    assert.equal(validate(NEGATIVE_CONTROL_SCHEMA, nc).valid, true)
+  }
+})
+
+
+const total = passed + failed
+console.log(`\nSSL2-COUNT ${total}`)
+console.log(`relevance.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
+if (failed) { console.error('\nFailures:'); failures.forEach((f) => console.error(`  - ${f}`)); process.exit(1) }
+console.log('relevance.test.mjs OK — AC-7 runtime mechanism asserted with INJECTED judges')
