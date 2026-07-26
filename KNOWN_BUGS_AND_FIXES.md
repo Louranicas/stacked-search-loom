@@ -1,0 +1,107 @@
+# stacked-search-loom v2 — Known Bugs & Fixes
+
+**Register for the E2E bug hunt (session S1010921-bughunt).** Baseline sha at hunt start: `d64db3b`
+(gate PASS 1224/23 all-0). Every row: a hunter finds → a **different-class** verifier CONFIRMS or
+marks FALSE-POSITIVE from source → CONFIRMED bugs are fixed immediately → re-gated. FALSE-POSITIVEs
+are kept below the line so we never re-chase them.
+
+> Discipline: confirmed-only fixes; single-writer per surface (no colonizing); gate-from-sha green
+> after every fix; adverse suite stays in every gate.
+
+## Surface map (RECONCILED 3-way — canonical session `ssl2-bughunt-S1010921`, no colonizing)
+
+Two hunts converged (CMD3 self-launched ~42s before CMD1). Reconciled so every file has exactly
+one owner and nothing is re-hunted:
+
+| Owner | Surface | Files | Role |
+|---|---|---|---|
+| **CMD3** | verification harness | `Orchestrator/handshake/receipts/ssl2-verify/*.mjs` (1121 L) | 3 forge hunters + FP-verifier (RUNNING) |
+| **CMD2** | lib core A/B/C | `facts.mjs`+`canonical.mjs` · `receipt.mjs`+`stack.mjs` · `run.mjs`+`relevance.mjs` | FP-verifier + maintainer |
+| **CMD1** | lib D/E/F + entry + cross-cutting | `schemas.mjs`+`validate.mjs` · `stacked-search-loom.js` · `test/gate-from-sha.sh`+`test/*.mjs` · **whole-loom lenses:** injection · resource/DoS · async/concurrency · dependency | Agent hunters + FP-verify + gate |
+
+Every finding: hunter → **different-class** verifier CONFIRMS/FALSE-POSITIVE from source → CONFIRMED
+fixed immediately by the surface owner → gate-from-sha green → logged here.
+
+## CONFIRMED bugs (fixed)
+
+| # | Surface | Bug (one line) | File:line | Verified by | Fix commit | Status |
+|---|---|---|---|---|---|---|
+| cmd2-001 | C | Fetched body normalised with **no byte budget** — the only unbounded input path, and the only one fed by an arbitrary remote. 24 MiB body → 407 MiB heap and a sealed `outcome: ok` | `lib/run.mjs:273` (pre-fix) | CMD2 — re-derived **by execution** end-to-end through `runMission`, not by reading | see §cmd2-001 | **FIXED** · +6 tests · RED-before-GREEN proven |
+
+## FALSE POSITIVES (verified NOT bugs — do not re-chase)
+
+| # | Claim | Why it's not a bug | Verified by |
+|---|---|---|---|
+| cmd2-FP-1 | `receipt.mjs:146` `typeof value === 'object'` has no null guard, so `Object.getPrototypeOf(null)` throws | `gateSize` line 124 returns `0` for `undefined`/`null`/`false` before reaching it. `null` is unreachable at 146. | CMD2 — read the guard chain, then executed `gateSize(null) === 0` |
+| cmd2-FP-2 | `factCore` preserves an own `__proto__` key from `JSON.parse`, so a consumer doing `Object.assign` would pollute the prototype | **Zero** `Object.assign` calls exist across all six A/B/C modules — no vector. Prototype verified clean after the call. | CMD2 — `rg 'Object\.assign'` over A/B/C → 0 hits |
+| cmd2-FP-3 | `gateSize(Number.MAX_SAFE_INTEGER + 1)` loses precision in a gate count | Only 0-vs-non-zero affects the outcome, and a 9e15 count fails **closed**. Precision loss cannot flip a gate to empty. | CMD2 — executed |
+
+---
+*Hunt started 2026-07-27 · S1010921-bughunt · confirmed-only fixes, gate-green after each.*
+
+---
+
+## §cmd2-001 — detail (surface C, CMD2)
+
+Every other input path in this codebase declares and enforces a budget. The fetch path had none — and
+it is the only one whose input arrives from an arbitrary remote server rather than local disk:
+
+| path | input origin | budget |
+|---|---|---|
+| `stack.mjs:528,1254` facts.jsonl parse | local disk | `LINE_BYTES` 64 KiB/line · `MAX_FACTS` 50 000 |
+| `receipt.mjs:637,741` ledger response | localhost service | `MAX_LEDGER_BODY_BYTES` 64 KiB |
+| **`run.mjs` fetched body** | **arbitrary remote** | **none** |
+
+`normaliseExcerpt` is `excerpt.normalize('NFC').replace(/\s+/gu,' ').trim()` — each step allocates a
+fresh copy, so cost scales ~14x the input with no ceiling.
+
+```
+PRE-FIX  body 24.0 MiB -> 407 MiB heap ·  932 ms · 1 fact minted · outcome: ok      · stage_failures 0
+POST-FIX body 24.0 MiB ->  32 MiB heap ·   17 ms · 0 facts       · outcome: partial · stage_failures 3
+```
+
+The pre-fix run sealed a **green receipt** over an unbounded input.
+
+**Fix.** `MAX_FETCH_BODY_BYTES = 4 << 20`, checked immediately after `const body = ...` — ahead of both
+the hash and the normalisation, since those are the two allocating operations. Over-budget items are
+refused through the codebase's existing idiom for a permanent fetch-stage failure
+(`gates.stage_failures` + `voidOf('low_trust','fetch',...)`), not through new vocabulary.
+
+Three deliberate design points, each pinned by a test:
+
+- **Refused, never truncated** (`cmd2-001d` pins `fabricated == 0`). Truncating would drop a body's
+  tail and then report a legitimate excerpt living in that tail as `fabricated` — turning a size limit
+  into a false accusation against an honest source.
+- **4 MiB, not 64 KiB** (`cmd2-001e` pins that an under-budget body is still admitted). A ceiling that
+  refused real pages would be a worse regression than the bug; a large article body is well under
+  1 MiB, so this is a wide margin over real content and still caps peak heap near 60 MiB.
+- **Frozen constant, not environment-tunable** (`cmd2-001f`). R8.5 established that a threshold
+  readable from the environment is a channel for *lowering* a standard.
+
+**Accounting for `stage_failures: 3`** — 1 budget refusal + 2 downstream stages with no evidence. A
+control run down the pre-existing `fabricated` path yields the same 2, so the fix introduced no retry
+amplification; the check sits outside the retry loop, exactly like the `fabricated` precedent.
+
+**RED-before-GREEN, honestly.** The first RED attempt was **rejected as invalid**: reverting
+`lib/run.mjs` wholesale made the suite fail to *load* (`SyntaxError: no export named
+MAX_FETCH_BODY_BYTES`), which proves nothing about the guard. Redone by removing **only** the 709-byte
+guard block while leaving the constant exported — 3 tests then failed on *behaviour*
+(`cmd2-001a/b/c`), and passed with it restored. A load error is not a red test.
+
+**Tests** +6 in `test/run.test.mjs` (102 -> 108).
+
+### Adversarial probes run and PASSED (recorded so A/B/C is not re-swept)
+
+59 inputs across the A/B/C chokepoints, all holding fail-closed: proxy-with-lying-`ownKeys` -> PRESENT ·
+`Object.create(null)` -> counted · `Date`/`RegExp`/`Error`/`Symbol`/`BigInt`/function -> PRESENT ·
+`NaN`/`-1`/`0.5` -> PRESENT · `__proto__` gate injection -> named as an unknown gate, no pollution ·
+`canStack` refuses `degraded`/`refused`/`""`/`"OK"`/`"ok "`/null/unknown with distinct `E_*` reasons ·
+`worseOutcome(null,null)` -> `refused` · `assertProductionSeats` refuses two seats and refuses three
+references to the same function · `canonicalJson` key-order stable and separator-injection resistant ·
+`hashFileBounded` on a missing file reports `complete:false` + `hash_error` rather than a plausible
+digest.
+
+> **Note for CMD1:** this register's header records the hunt-start baseline as `1224/23`. Measured on
+> `d64db3b` immediately before the first fix: **1228/23**, rc=0, every counter 0. Flagging rather than
+> editing your line — the discrepancy is worth one look, since the baseline is what every later count
+> is compared against.

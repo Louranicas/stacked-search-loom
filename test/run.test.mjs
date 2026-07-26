@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES } from '../lib/run.mjs'
+import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES } from '../lib/run.mjs'
 import { FIXTURE_JUDGES } from '../lib/relevance.mjs'
 import { KNOWN_GATES, verifyReceipt } from '../lib/receipt.mjs'
 import { OUTCOMES } from '../lib/schemas.mjs'
@@ -751,6 +751,77 @@ await atest('R26c-6 with NO admitted claims an absent control does not gate', as
   const detail = r.receipt.core.gate_detail?.stage_failures ?? []
   assert.equal(detail.some((d) => d.stage === 'negative_control'), false,
     'gating a run with nothing to protect trains readers to ignore the gate')
+})
+
+// ═══ BUG cmd2-001 — the fetched body had no byte budget ════════════════════════════════════════
+//
+// Found in the S1010921 bug hunt and CONFIRMED by execution before any fix: a 24 MiB body ran to
+// 407 MiB of heap in 932 ms, minted a fact, and sealed `outcome: ok`. Every OTHER input path in this
+// codebase declares a budget (stack.mjs PARSE_BUDGETS.LINE_BYTES / MAX_FACTS, receipt.mjs
+// MAX_LEDGER_BODY_BYTES) — the fetch path was the only unbounded one, and the only one whose input
+// comes from an arbitrary remote server rather than local disk.
+//
+// These tests pin the BEHAVIOUR (refuse, honestly, without accusing the source of fabrication), not
+// the constant's value. A future tuning of MAX_FETCH_BODY_BYTES must not silently delete the budget.
+const oversizeMission = (over = {}) => {
+  const url = 'https://huge.example/page'
+  const excerpt = 'dump-screen accepts --pane-id'
+  const body = `${'filler text '.repeat(Math.ceil((MAX_FETCH_BODY_BYTES + 4096) / 12))} ${excerpt}`
+  return mission({
+    runId: 'BUG001',
+    fetchImpl: offlineFetch({ [url]: { body } }),
+    plan: [{ url, cluster: 'docs', claim: 'zellij supports paneid addressed actions', excerpt }],
+    ...over,
+  })
+}
+
+await atest('cmd2-001a a body over MAX_FETCH_BODY_BYTES mints NO fact', async () => {
+  const r = await runMission(oversizeMission())
+  const facts = readFileSync(join(r.dir, 'facts.jsonl'), 'utf8').split('\n').filter((l) => l.trim())
+  assert.equal(facts.length, 0, 'an over-budget body must never reach the evidence ledger')
+})
+
+await atest('cmd2-001b it cannot seal ok — the refusal reaches the outcome chokepoint', async () => {
+  const r = await runMission(oversizeMission({ runId: 'BUG001b' }))
+  assert.notEqual(r.outcome, 'ok', 'a refused fetch must block ok, not be swallowed')
+})
+
+await atest('cmd2-001c the refusal is recorded as a stage_failure naming the budget', async () => {
+  const r = await runMission(oversizeMission({ runId: 'BUG001c' }))
+  const detail = r.receipt.core.gate_detail?.stage_failures ?? []
+  const hit = detail.find((d) => d.stage === 'fetch' && /budget/.test(d.detail ?? ''))
+  assert.ok(hit, 'the reason must be legible in the receipt, not inferable only from a missing fact')
+  assert.match(hit.detail, /refused before hashing or normalisation/)
+})
+
+await atest('cmd2-001d the source is NOT accused of fabrication', async () => {
+  // The excerpt genuinely IS in the body. Truncating instead of refusing would drop the tail and then
+  // report an honest source as fabricated — a size limit must not become a false accusation.
+  const r = await runMission(oversizeMission({ runId: 'BUG001d' }))
+  assert.equal(r.receipt.core.gates.fabricated, 0, 'over-budget is not fabrication')
+})
+
+await atest('cmd2-001e a body just UNDER the budget is still admitted (not over-tightened)', async () => {
+  const url = 'https://ok.example/page'
+  const excerpt = 'dump-screen accepts --pane-id'
+  const filler = 'filler text '.repeat(Math.floor((MAX_FETCH_BODY_BYTES - 8192) / 12))
+  const r = await runMission(mission({
+    runId: 'BUG001e',
+    fetchImpl: offlineFetch({ [url]: { body: `${filler} ${excerpt}` } }),
+    plan: [{ url, cluster: 'docs', claim: 'zellij supports paneid addressed actions', excerpt }],
+  }))
+  const facts = readFileSync(join(r.dir, 'facts.jsonl'), 'utf8').split('\n').filter((l) => l.trim())
+  assert.equal(facts.length, 1, 'a legitimate large page must still be usable — the fix is a ceiling, not a ban')
+})
+
+test('cmd2-001f the budget is a frozen constant, not environment-tunable (R8.5)', () => {
+  // R8.5: a threshold readable from the environment is a channel for LOWERING a standard.
+  assert.equal(typeof MAX_FETCH_BODY_BYTES, 'number')
+  assert.ok(Number.isInteger(MAX_FETCH_BODY_BYTES) && MAX_FETCH_BODY_BYTES > 0)
+  const src = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  const decl = src.split('\n').find((l) => l.includes('export const MAX_FETCH_BODY_BYTES'))
+  assert.ok(decl, 'the constant must remain exported so this assertion cannot be voided by hiding it')
+  assert.equal(/process\.env|env_var|getenv/.test(decl), false, 'the budget must not read the environment')
 })
 
 const total = passed + failed
