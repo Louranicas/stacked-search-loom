@@ -58,7 +58,7 @@ import {
   stackProvenance,
   verifyEvidenceLedger,
   verifyFactAddress,
-  worseOutcome,
+  worseOutcome, ingestUpstreamVoids, auditVoidIngestion, VOID_FILE,
 } from '../lib/stack.mjs'
 
 // ---------------------------------------------------------------------------
@@ -1076,10 +1076,148 @@ test('a downstream receipt carries the upstream void register forward (adverse e
 // ---------------------------------------------------------------------------
 
 console.log(`\n${'═'.repeat(80)}`)
+
+// ---------------------------------------------------------------------------
+// CRIT-3 · upstream void ingestion. Before this, NOTHING read void.jsonl, so composing
+// two looms discarded the upstream's entire adverse-evidence channel.
+// ---------------------------------------------------------------------------
+
+function voidRunDir(lines) {
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-void-'))
+  if (lines !== null) writeFileSync(join(d, VOID_FILE), lines.join('\n') + (lines.length ? '\n' : ''))
+  return d
+}
+const V_OK = { fact_id: 'a1b2c3d4e5f60718', reason: 'unreachable', stage: 'verify', observed_at: '2026-07-26T00:00:00Z' }
+const V_FAB = { fact_id: 'deadbeefcafe0123', reason: 'fabricated', stage: 'synthesize', observed_at: '2026-07-26T00:00:00Z', claim: 'X causes Y' }
+
+test('CRIT-3 a valid upstream void entry is ingested', () => {
+  const d = voidRunDir([JSON.stringify(V_OK)])
+  const r = ingestUpstreamVoids(d, { run_id: 'UP' })
+  assert.equal(r.present, true)
+  assert.equal(r.ingested.length, 1)
+  assert.equal(r.ingested[0].entry.reason, 'unreachable')
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 NOTHING IS LOST: ingested + quarantined always equals the line count', () => {
+  const d = voidRunDir([
+    JSON.stringify(V_OK), JSON.stringify(V_FAB), '{broken',
+    JSON.stringify({ ...V_FAB, claim: undefined }), JSON.stringify({ reason: 'unreachable', stage: 'verify', observed_at: 'T' }),
+  ])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.ingested.length + r.quarantined.length, r.lines, 'a line must never vanish')
+  assert.equal(r.lines, 5)
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 an UNPARSEABLE line is QUARANTINED with its raw text, never dropped', () => {
+  const d = voidRunDir(['{not json at all'])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.ingested.length, 0)
+  assert.equal(r.quarantined.length, 1)
+  assert.match(r.quarantined[0].reason, /unparseable/)
+  assert.match(r.quarantined[0].raw, /not json/, 'the raw line must be preserved for the auditor')
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 a SCHEMA-INVALID entry is quarantined, not silently skipped', () => {
+  const d = voidRunDir([JSON.stringify({ reason: 'unreachable', stage: 'verify', observed_at: 'T' })])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.quarantined.length, 1)
+  assert.match(r.quarantined[0].reason, /anyOf/, 'must name the identity failure')
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 a RULE-invalid entry (fabricated without claim) is quarantined', () => {
+  const d = voidRunDir([JSON.stringify({ fact_id: 'deadbeefcafe0123', reason: 'fabricated', stage: 'synthesize', observed_at: 'T' })])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.quarantined.length, 1)
+  assert.match(r.quarantined[0].reason, /requires 'claim'/)
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 quarantine names the LINE so an auditor can find it', () => {
+  const d = voidRunDir([JSON.stringify(V_OK), '{broken'])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.quarantined[0].at, `${VOID_FILE}:2`)
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 ABSENT is not the same as NONE', () => {
+  const empty = voidRunDir([])
+  const missing = mkdtempSync(join(tmpdir(), 'ssl2-novoid-'))
+  assert.equal(ingestUpstreamVoids(empty).present, true, 'an empty file IS present')
+  assert.equal(ingestUpstreamVoids(missing).present, false, 'a missing file is ABSENT')
+  rmSync(empty, { recursive: true }); rmSync(missing, { recursive: true })
+})
+
+test('CRIT-3 receipt claims voids + file ABSENT => hard contradiction', () => {
+  const missing = mkdtempSync(join(tmpdir(), 'ssl2-novoid2-'))
+  const v = auditVoidIngestion(ingestUpstreamVoids(missing), { core: { void_count: 2 } })
+  assert.ok(v.some((x) => /ABSENT/.test(x)))
+  rmSync(missing, { recursive: true })
+})
+
+test('CRIT-3 receipt claims ZERO voids + file absent => NO violation (does not false-positive)', () => {
+  const missing = mkdtempSync(join(tmpdir(), 'ssl2-novoid3-'))
+  assert.deepEqual(auditVoidIngestion(ingestUpstreamVoids(missing), { core: { void_count: 0 } }), [])
+  rmSync(missing, { recursive: true })
+})
+
+test('CRIT-3 a COUNT MISMATCH between receipt and register is a violation', () => {
+  const d = voidRunDir([JSON.stringify(V_OK)])
+  const v = auditVoidIngestion(ingestUpstreamVoids(d), { core: { void_count: 4 } })
+  assert.ok(v.some((x) => /registers disagree/.test(x)))
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 quarantined entries force a NOT-ok downstream (uninterpretable void is unresolved)', () => {
+  const d = voidRunDir(['{broken'])
+  const v = auditVoidIngestion(ingestUpstreamVoids(d), { core: { void_count: 1 } })
+  assert.ok(v.some((x) => /must not\s+emit `ok`/.test(x) || /QUARANTINED/.test(x)))
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 provenance is carried in a WRAPPER so the entry still validates', () => {
+  const d = voidRunDir([JSON.stringify(V_OK)])
+  const r = ingestUpstreamVoids(d, { run_id: 'UP-9' })
+  assert.equal(r.ingested[0].inherited_from, 'UP-9')
+  // the entry itself must be untouched — adding fields would break additionalProperties:false
+  assert.deepEqual(r.ingested[0].entry, V_OK)
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 blank lines are ignored without being counted as lost', () => {
+  const d = voidRunDir([JSON.stringify(V_OK), '', '   ', JSON.stringify(V_FAB)])
+  const r = ingestUpstreamVoids(d)
+  assert.equal(r.lines, 2)
+  assert.equal(r.ingested.length, 2)
+  assert.equal(r.quarantined.length, 0)
+  rmSync(d, { recursive: true })
+})
+
+test('CRIT-3 a non-string / empty dir is handled without throwing', () => {
+  for (const bad of ['', null, undefined, 42]) {
+    const r = ingestUpstreamVoids(bad)
+    assert.equal(r.present, false)
+    assert.equal(r.ingested.length, 0)
+  }
+})
+
+test('CRIT-3 auditVoidIngestion tolerates a missing receipt (no claim to compare)', () => {
+  const d = voidRunDir([JSON.stringify(V_OK)])
+  assert.deepEqual(auditVoidIngestion(ingestUpstreamVoids(d), undefined), [])
+  rmSync(d, { recursive: true })
+})
+
+console.log('Scope: composition contract only. AC-6 end-to-end with the real runner needs lib/receipt.mjs (not mine).')
+
 if (failed.length > 0) {
   console.error(`FAIL — ${failed.length} of ${passed + failed.length} tests failed:`)
   for (const f of failed) console.error(`  [${f.section}] ${f.name}\n      ${f.message}`)
   process.exit(1)
 }
-console.log(`PASS — ${passed}/${passed} tests green (lib/stack.mjs)`)
-console.log('Scope: composition contract only. AC-6 end-to-end with the real runner needs lib/receipt.mjs (not mine).')
+// The previous line read `${passed}/${passed}` — an unconditional perfect ratio that could never
+// show a shortfall. Every count this suite ever printed was a tautology rather than a measurement.
+console.log(`SSL2-COUNT ${passed + failed}`)
+console.log(`PASS — ${passed}/${passed + failed} tests green (lib/stack.mjs)`)
