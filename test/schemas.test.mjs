@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import {
   FACT_SCHEMA, VOID_ENTRY_SCHEMA, FETCH_SCHEMA, VERIFY_SCHEMA,
   SYNTH_SCHEMA, ADVERSARY_SCHEMA, STAGE_SCHEMAS, VOID_REASONS, OUTCOMES,
+  STAGES, TRUST_TIERS, LIMITS, auditVoidEntryRules,
 } from '../lib/schemas.mjs'
 import {
   validate, auditSchema, findV1RegressionFields, V1_REGRESSION_FIELDS, SchemaSupportError,
@@ -134,19 +135,19 @@ test('A09 minItems:1 rejects an empty evidence array (the fail-closed core)', ()
 
 test('A10 minItems:1 accepts exactly one item (boundary, not off-by-one)', () => {
   assert.equal(
-    validate(VERIFY_SCHEMA.properties.verified.items, verifiedResource({ fact_ids: ['x'] })).valid,
+    validate(VERIFY_SCHEMA.properties.verified.items, verifiedResource({ fact_ids: ['a1b2c3d4e5f60718'] })).valid,
     true,
   )
 })
 
 test('A11 enum accepts every declared void reason', () => {
   for (const reason of VOID_REASONS) {
-    assert.equal(validate(VOID_ENTRY_SCHEMA, { reason, stage: 'verify' }).valid, true, reason)
+    assert.equal(validate(VOID_ENTRY_SCHEMA, { reason, stage: 'verify', observed_at: '2026-07-26T00:00:00Z', source_url: 'https://x.example', claim: 'c' }).valid, true, reason)
   }
 })
 
 test('A12 enum rejects an undeclared reason', () => {
-  const r = validate(VOID_ENTRY_SCHEMA, { reason: 'because', stage: 'verify' })
+  const r = validate(VOID_ENTRY_SCHEMA, { reason: 'because', stage: 'verify', observed_at: '2026-07-26T00:00:00Z', source_url: 'https://x.example' })
   assert.equal(r.valid, false)
   assert.ok(r.errors.some((e) => e.includes('not in enum')))
 })
@@ -166,7 +167,37 @@ test('A14 multiple independent errors are all collected, not short-circuited', (
 })
 
 test('A15 unsupported schema keyword throws SchemaSupportError (fail-closed, never silent-skip)', () => {
-  assert.throws(() => validate({ type: 'string', pattern: '^a' }, 'a'), SchemaSupportError)
+  // 'format' is genuinely outside the subset. NOTE: this case originally used 'pattern', which
+  // became SUPPORTED when Zen F3 required hex-shaped ids — the test correctly failed and is
+  // updated rather than deleted, and A15b now covers the newly-supported keyword.
+  assert.throws(() => validate({ type: 'string', format: 'uri' }, 'a'), SchemaSupportError)
+  assert.throws(() => validate({ type: 'number', multipleOf: 2 }, 4), SchemaSupportError)
+})
+
+test('A15b pattern IS supported and enforced (subset expanded by Zen F3)', () => {
+  assert.equal(validate({ type: 'string', pattern: '^[0-9a-f]{4}$' }, 'abcd').valid, true)
+  assert.equal(validate({ type: 'string', pattern: '^[0-9a-f]{4}$' }, 'ABCD').valid, false)
+})
+
+test('A15c uniqueItems IS supported and compares objects by value, not identity', () => {
+  const sch = { type: 'array', uniqueItems: true, items: { type: 'object', additionalProperties: false, required: ['a'], properties: { a: { type: 'string' } } } }
+  assert.equal(validate(sch, [{ a: '1' }, { a: '2' }]).valid, true)
+  assert.equal(validate(sch, [{ a: '1' }, { a: '1' }]).valid, false, 'distinct objects with equal value are duplicates')
+})
+
+test('A15d maxLength/minLength are supported and boundary-exact', () => {
+  assert.equal(validate({ type: 'string', minLength: 2, maxLength: 4 }, 'ab').valid, true)
+  assert.equal(validate({ type: 'string', minLength: 2, maxLength: 4 }, 'abcd').valid, true)
+  assert.equal(validate({ type: 'string', minLength: 2, maxLength: 4 }, 'a').valid, false)
+  assert.equal(validate({ type: 'string', minLength: 2, maxLength: 4 }, 'abcde').valid, false)
+})
+
+test('A15e anyOf requires at least one branch to hold (the F2 identity mechanism)', () => {
+  const sch = { type: 'object', additionalProperties: false, required: ['r'], anyOf: [{ required: ['x'] }, { required: ['y'] }], properties: { r: { type: 'string' }, x: { type: 'string' }, y: { type: 'string' } } }
+  assert.equal(validate(sch, { r: 'a' }).valid, false, 'neither branch')
+  assert.equal(validate(sch, { r: 'a', x: 'b' }).valid, true)
+  assert.equal(validate(sch, { r: 'a', y: 'b' }).valid, true)
+  assert.equal(validate(sch, { r: 'a', x: 'b', y: 'c' }).valid, true, 'both branches is fine')
 })
 
 test('A16 missing type throws SchemaSupportError rather than passing everything', () => {
@@ -473,7 +504,7 @@ test('G02 INTEGRATION full verify payload with a void entry validates', () => {
   const r = validate(VERIFY_SCHEMA, {
     cluster: 'docs',
     verified: [verifiedResource()],
-    void_register: [{ reason: 'unreachable', stage: 'verify', source_url: 'https://dead.example' }],
+    void_register: [{ reason: 'unreachable', stage: 'verify', source_url: 'https://dead.example', observed_at: '2026-07-26T00:00:00Z' }],
   })
   assert.equal(r.valid, true, r.errors.join('; '))
 })
@@ -552,18 +583,130 @@ test('G10 INTEGRATION empty verified list is structurally allowed (policy, not s
   assert.equal(r.valid, true, 'an all-void run must be REPRESENTABLE so it can be reported honestly')
 })
 
-test('G11 INTEGRATION void entry requires reason AND stage so it can be machine-joined', () => {
+test('G11 INTEGRATION void entry requires reason, stage, observed_at AND an identity (Zen F2)', () => {
+  const dated = { observed_at: '2026-07-26T00:00:00Z' }
+  // each individually insufficient
   assert.equal(validate(VOID_ENTRY_SCHEMA, { reason: 'fabricated' }).valid, false)
   assert.equal(validate(VOID_ENTRY_SCHEMA, { stage: 'synthesize' }).valid, false)
-  assert.equal(validate(VOID_ENTRY_SCHEMA, { reason: 'fabricated', stage: 'synthesize' }).valid, true)
+  // reason + stage + date but NO identity => still invalid: a void that identifies nothing is
+  // unauditable, which is the exact hole Zen F2 named.
+  const noIdentity = validate(VOID_ENTRY_SCHEMA, { reason: 'unreachable', stage: 'verify', ...dated })
+  assert.equal(noIdentity.valid, false)
+  assert.ok(noIdentity.errors.some((e) => e.includes('anyOf')), 'must fail the identity requirement')
+  // either identity alone satisfies it
+  assert.equal(validate(VOID_ENTRY_SCHEMA, {
+    reason: 'unreachable', stage: 'verify', ...dated, source_url: 'https://dead.example',
+  }).valid, true)
+  assert.equal(validate(VOID_ENTRY_SCHEMA, {
+    reason: 'contradicted', stage: 'adversary', ...dated, fact_id: 'a1b2c3d4e5f60718',
+  }).valid, true)
 })
 
-test('G12 INTEGRATION a fabricated-claim void entry can name both the fact_id and the claim', () => {
-  const r = validate(VOID_ENTRY_SCHEMA, {
-    fact_id: 'F-NONEXISTENT', claim: 'unsupported thing',
-    reason: 'fabricated', stage: 'synthesize',
-  })
-  assert.equal(r.valid, true, r.errors.join('; '))
+test('G12 INTEGRATION fabricated void entry: hex-shaped id required, and claim enforced in code', () => {
+  const base = {
+    claim: 'unsupported thing', reason: 'fabricated',
+    stage: 'synthesize', observed_at: '2026-07-26T00:00:00Z',
+  }
+  // A non-hex handle like v1-style 'F-NONEXISTENT' must be REJECTED (Zen F3 id shaping) —
+  // a malformed handle must never reach the ledger.
+  const bad = validate(VOID_ENTRY_SCHEMA, { ...base, fact_id: 'F-NONEXISTENT' })
+  assert.equal(bad.valid, false)
+  assert.ok(bad.errors.some((e) => e.includes('pattern')))
+  // Well-shaped id passes the schema...
+  const good = validate(VOID_ENTRY_SCHEMA, { ...base, fact_id: 'deadbeefcafe0123' })
+  assert.equal(good.valid, true, good.errors.join('; '))
+  // ...and the conditional rule the schema subset cannot express is enforced in code.
+  assert.deepEqual(auditVoidEntryRules({ ...base, fact_id: 'deadbeefcafe0123' }), [])
+  const noClaim = { reason: 'fabricated', stage: 'synthesize', observed_at: base.observed_at, fact_id: 'deadbeefcafe0123' }
+  assert.equal(validate(VOID_ENTRY_SCHEMA, noClaim).valid, true, 'schema alone cannot catch this')
+  assert.ok(auditVoidEntryRules(noClaim).length > 0, 'code rule MUST catch fabricated-without-claim')
+})
+
+test('G13 INTEGRATION auditVoidEntryRules permits a non-fabricated entry with no claim', () => {
+  assert.deepEqual(auditVoidEntryRules({
+    reason: 'unreachable', stage: 'verify',
+    observed_at: '2026-07-26T00:00:00Z', source_url: 'https://dead.example',
+  }), [])
+})
+
+test('G14 INTEGRATION stage is a CLOSED enum — free text is rejected (Zen F2)', () => {
+  const base = { reason: 'unreachable', observed_at: '2026-07-26T00:00:00Z', source_url: 'https://x.example' }
+  assert.equal(validate(VOID_ENTRY_SCHEMA, { ...base, stage: 'somewhere' }).valid, false)
+  for (const stage of STAGES) {
+    assert.equal(validate(VOID_ENTRY_SCHEMA, { ...base, stage }).valid, true, stage)
+  }
+})
+
+test('G15 INTEGRATION the declared bounds are PINNED to literals (anti-tautology)', () => {
+  // A mutation test caught the original version of this case surviving: it asserted against
+  // `LIMITS.EXCERPT + 1`, a value DERIVED from the constant under test, so widening the constant
+  // silently widened the assertion too. A test that reads its own expected value cannot fail.
+  // The bounds are therefore pinned to literals here — changing a limit must break this test and
+  // force a deliberate decision, which is the whole point of bounding provenance (Zen F3).
+  assert.equal(LIMITS.EXCERPT, 20000, 'excerpt bound changed — was that deliberate?')
+  assert.equal(LIMITS.TEXT, 2000)
+  assert.equal(LIMITS.URL, 2048)
+  assert.equal(LIMITS.FACT_ID, 16)
+  assert.equal(LIMITS.SHA256, 64)
+})
+
+test('G15b INTEGRATION an over-long excerpt is rejected at a HARD-CODED size', () => {
+  const r = validate(FACT_SCHEMA, fact({ excerpt: 'x'.repeat(20001) }))
+  assert.equal(r.valid, false)
+  assert.ok(r.errors.some((e) => e.includes('maxLength')))
+})
+
+test('G15c INTEGRATION exactly-at-limit excerpt is accepted (boundary, not off-by-one)', () => {
+  assert.equal(validate(FACT_SCHEMA, fact({ excerpt: 'x'.repeat(20000) })).valid, true)
+})
+
+test('G15d INTEGRATION an empty string is rejected everywhere a bounded string is required', () => {
+  // minLength:1 — an empty excerpt or url is absence masquerading as evidence.
+  assert.equal(validate(FACT_SCHEMA, fact({ excerpt: '' })).valid, false)
+  assert.equal(validate(FACT_SCHEMA, fact({ source_url: '' })).valid, false)
+  assert.equal(validate(FACT_SCHEMA, fact({ text: '' })).valid, false)
+})
+
+test('G15e INTEGRATION every bounded string in FACT_SCHEMA actually declares a maxLength', () => {
+  // Structural: catches a NEW string field added later without a bound, which is how the
+  // unbounded-provenance defect would silently return.
+  // A string is adequately bounded by ANY of: maxLength, a regex pattern, or an enum. An enum is
+  // in fact the STRONGEST of the three — it closes the value set entirely, so a length bound on top
+  // is redundant. This test flagged trust_tier on its first run, which was the rule being too
+  // narrow rather than the schema being wrong; recording that distinction here.
+  for (const [k, sub] of Object.entries(FACT_SCHEMA.properties)) {
+    if (sub.type !== 'string') continue
+    const bounded = typeof sub.maxLength === 'number' || !!sub.pattern || Array.isArray(sub.enum)
+    assert.ok(bounded, `${k} is an unbounded string: needs maxLength, pattern, or enum`)
+  }
+})
+
+test('G16 INTEGRATION duplicate fact_ids are rejected by uniqueItems (Zen F3)', () => {
+  const dup = verifiedResource({ fact_ids: ['a1b2c3d4e5f60718', 'a1b2c3d4e5f60718'] })
+  const r = validate(VERIFY_SCHEMA, { cluster: 'c', verified: [dup], void_register: [] })
+  assert.equal(r.valid, false)
+  assert.ok(r.errors.some((e) => e.includes('unique')))
+})
+
+test('G17 INTEGRATION malformed fact_id shape is rejected everywhere it appears', () => {
+  for (const badId of ['A1B2C3D4E5F60718', 'a1b2c3d4e5f6071', 'a1b2c3d4e5f607189', 'zzzzzzzzzzzzzzzz', '']) {
+    assert.equal(validate(FACT_SCHEMA, fact({ fact_id: badId })).valid, false, `id '${badId}' must be rejected`)
+  }
+  assert.equal(validate(FACT_SCHEMA, fact({ fact_id: 'a1b2c3d4e5f60718' })).valid, true)
+})
+
+test('G18 INTEGRATION content_sha256 must be full 64-hex (a truncated digest is not a digest)', () => {
+  assert.equal(validate(FACT_SCHEMA, fact({ content_sha256: 'f'.repeat(63) })).valid, false)
+  assert.equal(validate(FACT_SCHEMA, fact({ content_sha256: 'F'.repeat(64) })).valid, false)
+  assert.equal(validate(FACT_SCHEMA, fact({ content_sha256: 'f'.repeat(64) })).valid, true)
+})
+
+test('G19 INTEGRATION trust_tier is a closed enum incl. the inherited tier stacking needs', () => {
+  assert.equal(validate(FACT_SCHEMA, fact({ trust_tier: 'vibes' })).valid, false)
+  for (const t of TRUST_TIERS) {
+    assert.equal(validate(FACT_SCHEMA, fact({ trust_tier: t })).valid, true, t)
+  }
+  assert.ok(TRUST_TIERS.includes('inherited'), 'stacking (spine D) needs this tier')
 })
 
 // ---------------------------------------------------------------------------
@@ -574,8 +717,16 @@ test('H01 fetched_at is NOT required on a fact (volatile carve-out, AC-5)', () =
   assert.ok(!FACT_SCHEMA.required.includes('fetched_at'))
 })
 
-test('H02 observed_at is NOT required on a void entry (volatile carve-out)', () => {
-  assert.ok(!VOID_ENTRY_SCHEMA.required.includes('observed_at'))
+test('H02 observed_at IS required on a void entry, yet stays volatile (payload-required != hash-included)', () => {
+  // Corrected after Zen F2. My original assertion conflated two different things: "excluded from
+  // the hashed core" (AC-5) and "optional in the payload". A void must ALWAYS be dated so it can be
+  // ordered and audited; the date simply must not contribute to the hash. Both hold at once.
+  assert.ok(VOID_ENTRY_SCHEMA.required.includes('observed_at'), 'a void must always be dated')
+  assert.match(
+    VOID_ENTRY_SCHEMA.properties.observed_at.description,
+    /VOLATILE/,
+    'and must still be declared volatile for the AC-5 carve-out',
+  )
 })
 
 test('H03 two facts differing ONLY in fetched_at both validate (volatility is not an error)', () => {

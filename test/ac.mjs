@@ -110,13 +110,21 @@ const ACS = [
   },
   {
     id: 'AC-1.c',
-    what: 'adversary verdicts must cite facts_considered (evidence starvation becomes a schema violation)',
+    what: 'adversary verdicts cite facts_considered',
     check: (S) => {
       const item = props(S.adversary, ['properties', 'verdicts', 'items'])
       if (!item) return false
       return (item.required || []).includes('facts_considered')
         && item.properties?.facts_considered?.minItems >= 1
     },
+    // GREEN-CLAIM PROTOCOL (SSL2-R4). Zen F1: the contract observable for AC-1.c is
+    // "the adversary's INPUT CONTEXT contains the fact text". This assertion inspects the OUTPUT
+    // schema instead — and an agent can echo ids it was never shown. Requiring facts_considered
+    // raises the cost of faking, but it does not OBSERVE what was supplied.
+    // Therefore this may never print GREEN AC-1.c. It stays PROXY until the runner captures the
+    // adversary REQUEST payload and asserts the excerpts were actually in it (B2).
+    proxyOnly: true,
+    proxyReason: 'asserts the OUTPUT schema; AC-1.c requires observing the adversary INPUT payload',
   },
   {
     id: 'AC-3',
@@ -171,6 +179,8 @@ console.log('AC        v1     v2     discriminates?  what')
 console.log('─'.repeat(100))
 
 let failures = 0
+let greens = 0
+let proxies = 0
 for (const ac of ACS) {
   let redV1
   let greenV2
@@ -179,12 +189,21 @@ for (const ac of ACS) {
 
   let ok
   let note
+  let label = greenV2 ? 'GREEN' : 'RED'
   if (ac.expectGreenOnBoth) {
     ok = redV1 === true && greenV2 === true
     note = ok ? 'REGRESSION-GUARD' : 'GUARD BROKEN'
+    label = 'n/a'
+  } else if (ac.proxyOnly) {
+    // The assertion may hold, but it does not observe the contract's observable. It is therefore
+    // reported as a PROXY and never as a satisfied AC — this is the SSL2-R4 green-claim protocol.
+    ok = redV1 === false && greenV2 === true
+    note = ok ? 'PROXY-not-AC' : 'PROXY BROKEN'
+    label = 'PROXY'
+    if (ok) proxies++
   } else {
     ok = redV1 === false && greenV2 === true
-    if (ok) note = 'YES'
+    if (ok) { note = 'YES'; greens++ }
     else if (redV1 === true && greenV2 === true) note = 'NO — GREEN ON BOTH (AC-0 violation)'
     else if (greenV2 === false) note = 'NO — v2 FAILS THE AC'
     else note = 'NO'
@@ -192,15 +211,18 @@ for (const ac of ACS) {
   if (!ok) failures++
 
   console.log(
-    `${ac.id.padEnd(9)} ${(redV1 ? 'GREEN' : 'RED').padEnd(6)} ${(greenV2 ? 'GREEN' : 'RED').padEnd(6)} ` +
-    `${note.padEnd(15)} ${ac.what}`,
+    `${ac.id.padEnd(9)} ${(redV1 ? 'GREEN' : 'RED').padEnd(6)} ${label.padEnd(6)} ` +
+    `${note.padEnd(16)} ${ac.what}`,
   )
+  if (ac.proxyOnly) console.log(`${' '.repeat(10)}└─ PROXY because: ${ac.proxyReason}`)
 }
 
 console.log('─'.repeat(100))
 if (failures) {
-  console.error(`\nFAIL — ${failures} AC(s) did not discriminate. Per AC-0 this increment is NOT green.`)
+  console.error(`\nFAIL — ${failures} check(s) did not behave as declared. Per AC-0 this increment is NOT green.`)
   process.exit(1)
 }
-console.log(`\nPASS — all ${ACS.length} ACs discriminate correctly (RED on v1, GREEN on v2).`)
-console.log('NOTE: schema-level only. AC-2/AC-4/AC-5/AC-6 need the runner + fixtures (B2) and are NOT claimed here.')
+console.log(`\nPASS — ${greens} AC(s) GREEN on the contract observable; ${proxies} PROXY (NOT counted as AC); ` +
+  `${ACS.length - greens - proxies} regression guard(s).`)
+console.log('GREEN-CLAIM PROTOCOL (SSL2-R4): only the GREEN rows above may be reported as satisfied ACs.')
+console.log('NOT CLAIMED: AC-1.c (proxy — needs adversary REQUEST capture), AC-2, AC-4, AC-5, AC-6 (need runner + fixtures, B2).')
