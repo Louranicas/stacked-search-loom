@@ -18,7 +18,11 @@
 set positional-arguments := true
 
 node     := env_var_or_default("SSL2_NODE", "node")
-runner   := env_var_or_default("SSL2_RUNNER", "lib/run.mjs")
+# THE RUNNER IS A CLI, NOT A LIBRARY (R24 follow-on). This pointed at lib/run.mjs, which has no `main`
+# — so once the file existed the `[ ! -f ]` guard passed, `node lib/run.mjs` exited 0 doing nothing, and
+# BOTH run-offline and stack-demo reported SUCCESS having produced no run directory. stack-demo printed
+# "both legs completed" with nothing on disk. The presence of a FILE was taken as proof of a CAPABILITY.
+runner   := env_var_or_default("SSL2_RUNNER", "bin/ssl2-run.mjs")
 # R8.5 CLAMP (C1-2 compliance gap). This was a bare env_var_or_default, so SSL2_TEST_MIN=10 LOWERED
 # the binding >=50-tests-per-module standard from the environment — a threshold-lowering channel, and
 # exactly the anti-Goodhart hole the standard exists to close. The env may now only ever RAISE it.

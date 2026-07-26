@@ -14,21 +14,21 @@
       "synthesize": "ok",
       "adversary": "ok"
     },
-    "evidence_sha256": "d3bfc3695e7e7562786c9f12aa01c637fb6bf5743262bb5924326b223ffb7298",
+    "evidence_sha256": "feeb81cad1cadcb45e8252f4461be9477f9f7ca388cd0f626f05a32a11f3058f",
     "fact_ids": [
-      "1f04555a94a1d4ea",
-      "acac7e04965f3b13"
+      "1835395a0edff711",
+      "68e25aac7a151c89"
     ],
     "void_count": 0,
     "gate_detail": {},
     "negative_control": {
-      "planted": "pane id writes are proven safe",
+      "planted": "marsupial migration follows seasonal rainfall",
       "planted_fact_ids": [
-        "1f04555a94a1d4ea"
+        "1835395a0edff711"
       ],
-      "rejected": false,
-      "rejected_by": "resolver",
-      "why": "the planted irrelevant claim was ADMITTED — no relevance gate"
+      "rejected": true,
+      "rejected_by": "consensus",
+      "why": "no shared token with any resolved fact; no shared token with any resolved fact"
     },
     "gates": {
       "stage_failures": 0,
@@ -45,11 +45,11 @@
     "outcome_reason": "ok: every ok-blocking gate empty"
   },
   "envelope": {
-    "run_id": "20260726T110000Z-pane-addressing-e2e-r23",
-    "started_at": "2026-07-26T11:00:00.000Z",
-    "finished_at": "2026-07-26T11:00:00.000Z",
+    "run_id": "20260726T113000Z-e2e-r24",
+    "started_at": "2026-07-26T10:52:38.573Z",
+    "finished_at": "2026-07-26T10:52:38.573Z",
     "offline": true,
     "judge_requests": 9
   },
-  "core_sha256": "1f58683bb46aa1292e66d206c9fa5708a0c97ed1f51b0a6c55e1514ced06aaba"
+  "core_sha256": "de5eb779ca51705897209a5db8905810c2c3043936feb3a0f429e33a668cb1c1"
 }
