@@ -1,0 +1,73 @@
+{
+  "core": {
+    "mission": "upstream research leg",
+    "config": {
+      "clusters": 1,
+      "offline": true,
+      "requiredVotes": 2,
+      "lev3": "pattern"
+    },
+    "stages": {
+      "decompose": "ok",
+      "fetch": "ok",
+      "verify": "ok",
+      "synthesize": "ok",
+      "adversary": "ok"
+    },
+    "evidence_sha256": "feeb81cad1cadcb45e8252f4461be9477f9f7ca388cd0f626f05a32a11f3058f",
+    "fact_ids": [
+      "1835395a0edff711",
+      "68e25aac7a151c89"
+    ],
+    "void_count": 1,
+    "gate_detail": {
+      "refusals": [
+        {
+          "stage": "negative_control",
+          "why": "the planted claim was ADMITTED — there is no working relevance gate, so no claim in this run is evidenced"
+        }
+      ]
+    },
+    "admission": {
+      "door": "named_2_of_3",
+      "seats": [
+        "synthesizer",
+        "adversary",
+        "independent_auditor"
+      ],
+      "panel_size": 3,
+      "ac7_demonstrated": true
+    },
+    "negative_control": {
+      "planted": "pane addresses are proven safe by dump-screen",
+      "planted_fact_ids": [
+        "1835395a0edff711"
+      ],
+      "rejected": false,
+      "rejected_by": "resolver",
+      "why": "the planted irrelevant claim was ADMITTED — no relevance gate"
+    },
+    "gates": {
+      "stage_failures": 0,
+      "fabricated": 0,
+      "unreachable": 0,
+      "lane_breakers": 0,
+      "refusals": 1,
+      "adjudicated": 0
+    },
+    "gate_policy": {
+      "requireAllGates": false
+    },
+    "outcome": "refused",
+    "outcome_reason": "refused: refusals=1"
+  },
+  "envelope": {
+    "run_id": "stack-demo-upstream-REFUSED",
+    "started_at": "2026-07-26T15:15:52.753Z",
+    "finished_at": "2026-07-26T15:15:52.753Z",
+    "offline": true,
+    "judge_requests": 9,
+    "ledger_result_file": "ledger-result.json"
+  },
+  "core_sha256": "b108efde36dbe35b3f72382985c0cd3c49f243702d11c5e08d280019972d1a19"
+}

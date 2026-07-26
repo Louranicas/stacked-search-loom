@@ -342,7 +342,10 @@ test('G03c the only conditional control is the documented failure-path flag', ()
   const ternaries = [...SRC.matchAll(/negativeControl:\s*([^,\n]+)/g)].map((m) => m[1])
   for (const t of ternaries) {
     if (t.includes('?')) {
-      assert.match(t, /FAIL_CONTROL \? MISCALIBRATED_CONTROL : CONTROL/,
+      // TWO documented failure-path flags now, and the guard did its job by refusing the second until it
+      // was named here: it exists to force acknowledgement of a conditional control, not to forbid one.
+      // Anything else branching the control is still a defect.
+      assert.match(t, /(FAIL_CONTROL|REFUSED_UPSTREAM) \? MISCALIBRATED_CONTROL : CONTROL/,
         `unexpected conditional control: ${t}`)
     }
   }
@@ -750,6 +753,84 @@ test('K13 the miscalibrated plant genuinely SHARES a token with an excerpt', () 
 test('K14 --help documents the flag', () => assert.match(cli(['--help']).out, /--fail-control/))
 test('K15 the default path is unaffected — no flag means the calibrated control', () => {
   assert.equal(readReceipt(PC_DIR).core.negative_control.rejected, true)
+})
+
+// ═══ W3 · AC-5 REPRODUCIBILITY AND AC-6's ADVERSE HALF ══════════════════════════════════════════
+// AC-6 was only ever demonstrated ok->ok. The anti-laundering cap was proven in lib/ and had no
+// observable a reviewer could open — the same tests≠artifact gap R29 found for the failed control, and
+// the same remedy: put the failure path behind the front door.
+
+const D_RU = scratch()
+const ru = cli(['stack-demo', '--out', D_RU, '--refused-upstream'])
+const RU_UP = join(D_RU, 'stack-demo-upstream-REFUSED')
+const RU_DN = join(D_RU, 'stack-demo-downstream-CAPPED')
+
+test('W01 the adverse demo exits 0 — a refusal is the RESULT, not a crash', () => {
+  assert.equal(ru.rc, 0, ru.out.slice(-400))
+})
+test('W02 the upstream leg GENUINELY refuses, not relabelled', () => {
+  // It refuses because its AC-7 control was miscalibrated and the relevance gate was shown absent —
+  // a real reason the receipt records — rather than because a flag asserted a refusal.
+  const c = readReceipt(RU_UP).core
+  assert.equal(c.outcome, 'refused')
+  assert.equal(c.negative_control.rejected, false, 'the plant must have been ADMITTED for this to be real')
+  assert.ok((c.gates.refusals || 0) > 0)
+})
+test('W03 the downstream does NOT launder the refusal into a clean run', () => {
+  assert.notEqual(readReceipt(RU_DN).core.outcome, 'ok')
+})
+test('W04 the stack decision is RECORDED in the hashed core, not merely applied', () => {
+  // A cap applied but unrecorded is unauditable after the fact — R23(c).
+  const sd = readReceipt(RU_DN).core.stack_decision
+  assert.ok(sd, 'stack_decision must be present')
+  assert.equal(sd.upstream_outcome, 'refused')
+  assert.equal(sd.cap, 'refused')
+})
+test('W05 the refusal names its mechanism', () => {
+  assert.match(String(readReceipt(RU_DN).core.stack_decision.refused), /E_NOT_STACKABLE/)
+})
+test('W06 the CLI states the anti-laundering result rather than leaving it implicit', () => {
+  assert.match(ru.out, /did NOT launder into a clean run/)
+})
+test('W07 the demo REFUSES to proceed if leg 1 fails to refuse', () => {
+  // Otherwise a miscalibration would silently turn the adverse demo into another happy path — the
+  // fixture equivalent of a control that cannot fail.
+  assert.match(SRC, /leg 1 was meant to refuse and returned/)
+})
+test('W08 the clean pair still stacks — the cap is not a blanket refusal', () => {
+  // An over-broad cap would make AC-6's positive half unreachable, which is a different defect wearing
+  // the same face.
+  assert.equal(readReceipt(join(D_SD, 'stack-demo-downstream')).core.outcome, 'ok')
+})
+test('W09 AC-5 the hashed CORE is byte-identical across two SEPARATE PROCESSES', () => {
+  // Two in-process calls would not prove the stable-core/volatile-envelope split survives a process
+  // boundary, which is the claim that matters for a reproducible receipt.
+  const d = scratch()
+  cli(['offline', '--out', join(d, 'p1'), '--mission', 'reproducibility probe'])
+  cli(['offline', '--out', join(d, 'p2'), '--mission', 'reproducibility probe'])
+  const a = readReceipt(join(d, 'p1')), b = readReceipt(join(d, 'p2'))
+  assert.equal(JSON.stringify(a.core), JSON.stringify(b.core), 'core must be byte-identical')
+  assert.equal(a.core_sha256, b.core_sha256)
+})
+test('W10 AC-5 the ENVELOPE legitimately differs across those runs', () => {
+  // If the envelope were identical too, the test would be proving nothing about the SPLIT — it would be
+  // consistent with a receipt that simply has no volatile fields.
+  const d = scratch()
+  cli(['offline', '--out', join(d, 'q1'), '--mission', 'envelope probe'])
+  cli(['offline', '--out', join(d, 'q2'), '--mission', 'envelope probe'])
+  const a = readReceipt(join(d, 'q1')).envelope, b = readReceipt(join(d, 'q2')).envelope
+  assert.notEqual(JSON.stringify(a), JSON.stringify(b), 'volatile fields must actually vary')
+})
+test('W11 AC-6 the downstream cites BOTH the upstream run_id and its evidence hash', () => {
+  const up = readReceipt(join(D_SD, 'stack-demo-upstream'))
+  const dn = readReceipt(join(D_SD, 'stack-demo-downstream'))
+  assert.equal(dn.envelope.stacked_from_run_id, up.envelope.run_id, 'run_id provenance (envelope)')
+  assert.equal(dn.core.stacked_from_evidence, up.core.evidence_sha256, 'evidence provenance (core)')
+})
+test('W12 the upstream run_id is NOT in the downstream core', () => {
+  // Deliberate: a downstream hash that depended on the upstream NAME would break AC-5 for every stacked
+  // run — two identically-evidenced upstreams with different ids would hash differently.
+  assert.equal('stacked_from_run_id' in readReceipt(join(D_SD, 'stack-demo-downstream')).core, false)
 })
 
 const total = passed + failed

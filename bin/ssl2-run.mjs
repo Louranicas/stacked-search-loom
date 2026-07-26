@@ -196,6 +196,13 @@ async function cmdOffline(out, id) {
 
 async function cmdStackDemo(out) {
   console.log('stack-demo: two legs, fixture mode, no network (spine D).')
+  if (REFUSED_UPSTREAM) {
+    console.log('--refused-upstream: leg 1 is driven to REFUSE (its AC-7 control is miscalibrated, so the')
+    console.log('  relevance gate is demonstrably absent). Leg 2 then attempts to stack ON that refusal.')
+    console.log('  The demonstration SUCCEEDS when leg 2 REFUSES TO STACK — a refused upstream must not')
+    console.log('  become a clean downstream. `LAUNDERING_FORBIDDEN` is identity-mapped, so the cap is')
+    console.log('  refusal, not degradation.')
+  }
   console.log('--- leg 1/2: upstream research run')
   const up = await runMission({
     mission: 'upstream research leg',
@@ -203,12 +210,20 @@ async function cmdStackDemo(out) {
     fetchImpl: offlineFetch(FIXTURES),
     seats: SEATS,
     plan: PLAN,
-    negativeControl: CONTROL,
+    // AC-6's adverse half needs a GENUINELY refused upstream, not one relabelled. Reusing the
+    // miscalibrated plant means leg 1 refuses for a REAL reason the receipt records — its relevance
+    // gate was shown absent — rather than because a flag said so.
+    negativeControl: REFUSED_UPSTREAM ? MISCALIBRATED_CONTROL : CONTROL,
     outDir: out,
     offline: true,
-    runId: 'stack-demo-upstream',
+    runId: REFUSED_UPSTREAM ? 'stack-demo-upstream-REFUSED' : 'stack-demo-upstream',
   })
   if (!assertObservable(up)) return 1
+  if (REFUSED_UPSTREAM && up.outcome !== 'refused') {
+    console.error(`FAIL: leg 1 was meant to refuse and returned '${up.outcome}' — the adverse demo would`)
+    console.error('  prove nothing, so it stops here rather than stacking on a healthy upstream.')
+    return 1
+  }
   console.log('--- leg 2/2: downstream brief run, seeded from the upstream RECEIPT')
   const down = await runMission({
     mission: 'downstream brief leg',
@@ -219,10 +234,24 @@ async function cmdStackDemo(out) {
     negativeControl: CONTROL,
     outDir: out,
     offline: true,
-    runId: 'stack-demo-downstream',
+    runId: REFUSED_UPSTREAM ? 'stack-demo-downstream-CAPPED' : 'stack-demo-downstream',
     fromRun: up.dir,
   })
   if (!assertObservable(down)) return 1
+  if (REFUSED_UPSTREAM) {
+    // THE OBSERVABLE, not the argument. A reviewer opens the receipt and sees the refusal recorded with
+    // its cap, rather than reading a claim that stacking is safe.
+    const sd = down.receipt.core.stack_decision
+    console.log(`  upstream_outcome  ${sd?.upstream_outcome ?? '<unrecorded>'}`)
+    console.log(`  cap applied       ${sd?.cap ?? '<none>'}`)
+    console.log(`  refused to stack  ${sd?.refused ?? '<not refused>'}`)
+    if (down.outcome === 'ok') {
+      console.error('FAIL: a refused upstream produced an `ok` downstream — that is laundering.')
+      return 1
+    }
+    console.log(`  downstream outcome ${down.outcome} — the refusal did NOT launder into a clean run (AC-6)`)
+    return 0
+  }
   const cited = down.receipt.core.stacked_from_evidence
   if (cited !== up.evidence_sha256) {
     console.error(`FAIL: the downstream cites ${cited} but the upstream root is ${up.evidence_sha256}`)
@@ -240,12 +269,19 @@ async function cmdStackDemo(out) {
  * for a broken tool: the refusal IS the result.
  */
 const FAIL_CONTROL = process.argv.includes('--fail-control')
+/**
+ * Drive `stack-demo`'s upstream leg to REFUSE, then attempt to stack on it. W3/AC-6's adverse half:
+ * `stack-demo` only ever demonstrated ok→ok, so the anti-laundering cap was proven in the library and
+ * had no observable a reviewer could open. Same shape as R29's tests≠artifact finding about the failed
+ * control, and the same remedy: put the failure path behind the front door.
+ */
+const REFUSED_UPSTREAM = process.argv.includes('--refused-upstream')
 
 const cmd = (process.argv[2] || '').replace(/^--?/, '')
 const out = arg('out', 'runs')
 
 if (!cmd || cmd === 'help' || cmd === 'h') {
-  console.log('usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID] [--fail-control]')
+  console.log('usage: ssl2-run.mjs <offline|stack-demo> [--out DIR] [--id ID] [--fail-control] [--refused-upstream]')
   process.exit(cmd ? 0 : 2)
 }
 
