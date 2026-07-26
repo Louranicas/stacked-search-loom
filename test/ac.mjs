@@ -26,10 +26,27 @@ const md5 = (s) => createHash('md5').update(s).digest('hex')
 
 /** Load real v1 source from git and prove it is the md5 the contract names. */
 function loadV1Source() {
-  const src = execFileSync('git', ['show', `${V1_COMMIT}:stacked-search-loom.js`], {
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  })
+  // The v1 baseline lives in git history, so this harness needs a REPO as an input — it cannot run
+  // from a bare `git archive` extraction (a temp dir with no .git).
+  //
+  // S1010921: test/gate-from-sha.sh exposed this. The harness previously assumed cwd was inside the
+  // repo, so gating an EXTRACTION failed with an opaque git error. The repo is now an explicit
+  // input (SSL2_REPO), and if the baseline cannot be obtained we FAIL LOUDLY rather than skipping —
+  // a silently-skipped AC-0 proof is worse than no proof, because the run still reports green.
+  const repo = process.env.SSL2_REPO || process.cwd()
+  let src
+  try {
+    src = execFileSync('git', ['-C', repo, 'show', `${V1_COMMIT}:stacked-search-loom.js`], {
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+    })
+  } catch (e) {
+    throw new Error(
+      `AC-0 baseline unobtainable from repo '${repo}': ${e.message}\n` +
+      'Set SSL2_REPO to the repository root. This is a HARD FAIL: without the v1 baseline every AC ' +
+      'would degrade to a green-on-v2-only assertion, which measures nothing (AC-0).',
+    )
+  }
   const got = md5(src)
   if (got !== V1_MD5) {
     throw new Error(`v1 baseline md5 mismatch: expected ${V1_MD5}, got ${got} — baseline drifted, ACs would be meaningless`)

@@ -38,7 +38,7 @@ total=0; failed=0; suites=0
 for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
   [ -e "$f" ] || continue
   suites=$((suites + 1))
-  out="$(cd "$WORK" && node "${f#"$WORK"/}" 2>&1)"; rc=$?
+  out="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${f#"$WORK"/}" 2>&1)"; rc=$?
   n="$(printf '%s' "$out" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
   if [ -z "$n" ]; then
     n="$(printf '%s' "$out" | /usr/bin/grep -oE '[0-9]+/[0-9]+ tests' | head -1 | cut -d/ -f1)"
