@@ -11,11 +11,11 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES } from '../lib/run.mjs'
+import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES, factsBudgetShortfalls } from '../lib/run.mjs'
 import { FIXTURE_JUDGES } from '../lib/relevance.mjs'
 import { KNOWN_GATES, verifyReceipt } from '../lib/receipt.mjs'
 import { OUTCOMES } from '../lib/schemas.mjs'
-import { readRunDir, canStack } from '../lib/stack.mjs'
+import { readRunDir, canStack, PARSE_BUDGETS } from '../lib/stack.mjs'
 
 let passed = 0, failed = 0
 const failures = []
@@ -822,6 +822,69 @@ test('cmd2-001f the budget is a frozen constant, not environment-tunable (R8.5)'
   const decl = src.split('\n').find((l) => l.includes('export const MAX_FETCH_BODY_BYTES'))
   assert.ok(decl, 'the constant must remain exported so this assertion cannot be voided by hiding it')
   assert.equal(/process\.env|env_var|getenv/.test(decl), false, 'the budget must not read the environment')
+})
+
+// ═══ HX-1 — A RUN MUST NOT SEAL AN ARTIFACT ITS OWN STACKING PATH REFUSES ═══════════════════════
+//
+// `run.mjs` wrote facts.jsonl with no ceiling while `stack.mjs:readRunDir` refuses it over MAX_FACTS
+// records or FACTS_BYTES. So a large run sealed `ok` over evidence the loom could not read back.
+// HX-2 was this seam on the receipt; this is the same seam on the facts, on the WRITE side.
+//
+// The rule is tested at its exact boundary; the WIRING is asserted structurally below. Building the
+// door and not hanging it is the defect zen.28 records at run.mjs:359 — so the wiring gets its own
+// assertion rather than being assumed from the predicate's existence.
+
+test('HX1a a stackable run yields NO shortfall', () => {
+  assert.deepEqual(factsBudgetShortfalls(10, 1024), [])
+})
+
+test('HX1b the record budget is a CEILING, not a limit that trips at it', () => {
+  // Exactly at budget must pass: stack.mjs refuses on `>`, so tripping on `>=` here would make the
+  // writer refuse a file the reader would have accepted — an over-strict guard, the mirror defect.
+  assert.deepEqual(factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS, 1024), [])
+  assert.deepEqual(factsBudgetShortfalls(1, PARSE_BUDGETS.FACTS_BYTES), [])
+})
+
+test('HX1c one record over the budget is censused, naming the count', () => {
+  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, 1024)
+  assert.equal(s.length, 1)
+  assert.equal(s[0].stage, 'seal')
+  assert.match(s[0].detail, new RegExp(`${PARSE_BUDGETS.MAX_FACTS + 1} records`))
+  assert.match(s[0].detail, /unstackable by its own loom/)
+})
+
+test('HX1d one byte over the budget is censused, naming the size', () => {
+  const s = factsBudgetShortfalls(1, PARSE_BUDGETS.FACTS_BYTES + 1)
+  assert.equal(s.length, 1)
+  assert.match(s[0].detail, new RegExp(`${PARSE_BUDGETS.FACTS_BYTES + 1} bytes`))
+})
+
+test('HX1e both breaches are reported SEPARATELY, not collapsed into one', () => {
+  // Two different budgets are two different facts about the run; an auditor reading one entry would
+  // not learn the other was also breached.
+  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, PARSE_BUDGETS.FACTS_BYTES + 1)
+  assert.equal(s.length, 2)
+})
+
+test('HX1f a shortfall lands on `stage_failures`, so `ok` becomes unreachable via the chokepoint', () => {
+  // The remedy shape matters: not a throw (principle 1 — no outcome bypasses sealReceipt) and not a
+  // truncation (truncating evidence to fit a budget turns a size limit into a false accusation).
+  // `stage_failures` is in OK_REQUIRES, so a non-empty census cannot produce `ok`.
+  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, 1)
+  assert.ok(RUNNER_GATES.includes('stage_failures'), 'the gate used must be one the runner declares')
+  assert.equal(s[0].stage, 'seal')
+})
+
+test('HX1g THE WIRING — the seal path actually calls the predicate, before sealReceipt', () => {
+  // zen.28: `admitClaimsProduction` existed, was tested, and nothing called it, so a permissive path
+  // sealed `ok` while the receipt implied the strict policy had run. A predicate with no caller is
+  // exactly that artifact. Order matters too: called after the seal, it could not affect the outcome.
+  const SRC = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('*') && !l.trimStart().startsWith('//')).join('\n')
+  const callSite = CODE.indexOf('factsBudgetShortfalls(ledger.size()')
+  const sealSite = CODE.indexOf('sealReceipt(')
+  assert.ok(callSite > 0, 'the seal path must call factsBudgetShortfalls')
+  assert.ok(sealSite > 0 && callSite < sealSite, 'the census must run BEFORE the receipt is sealed')
 })
 
 const total = passed + failed
