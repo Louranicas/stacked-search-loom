@@ -33,17 +33,27 @@ function loadV1Source() {
   // repo, so gating an EXTRACTION failed with an opaque git error. The repo is now an explicit
   // input (SSL2_REPO), and if the baseline cannot be obtained we FAIL LOUDLY rather than skipping —
   // a silently-skipped AC-0 proof is worse than no proof, because the run still reports green.
+  // M3 (OBS-GATE): SSL2_REPO was a handle to the NON-HERMETIC WORKING TREE, so a suite reading it could
+  // observe uncommitted state and the gate's verdict would depend on the tree it extracts a commit to
+  // avoid. The v1 baseline is HISTORY, not worktree, so `--git-dir` is the right instrument: it reaches
+  // the commit object without exposing anything uncommitted. SSL2_REPO is still honoured as a fallback
+  // for a direct developer run outside the gate, where cwd IS the repo.
+  const gitDir = process.env.SSL2_GIT_DIR || ''
   const repo = process.env.SSL2_REPO || process.cwd()
+  const gitArgs = gitDir !== ''
+    ? ['--git-dir', gitDir, 'show', `${V1_COMMIT}:stacked-search-loom.js`]
+    : ['-C', repo, 'show', `${V1_COMMIT}:stacked-search-loom.js`]
   let src
   try {
-    src = execFileSync('git', ['-C', repo, 'show', `${V1_COMMIT}:stacked-search-loom.js`], {
+    src = execFileSync('git', gitArgs, {
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
     })
   } catch (e) {
     throw new Error(
-      `AC-0 baseline unobtainable from repo '${repo}': ${e.message}\n` +
-      'Set SSL2_REPO to the repository root. This is a HARD FAIL: without the v1 baseline every AC ' +
+      `AC-0 baseline unobtainable (git-dir='${gitDir}', repo='${repo}'): ${e.message}\n` +
+      'Set SSL2_GIT_DIR (preferred, history-only) or SSL2_REPO. This is a HARD FAIL: without the v1 ' +
+      'baseline every AC ' +
       'would degrade to a green-on-v2-only assertion, which measures nothing (AC-0).',
     )
   }

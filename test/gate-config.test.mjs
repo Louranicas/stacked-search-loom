@@ -40,7 +40,19 @@ const failures = []
 const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.push(`${n}: ${e.message}`) } }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const REPO = process.env.SSL2_REPO && process.env.SSL2_REPO !== '' ? process.env.SSL2_REPO : join(HERE, '..')
+/**
+ * The repo root for these scripts.
+ *
+ * M3 (OBS-GATE): the gate used to export `SSL2_REPO=$REPO_ROOT` — a handle to the NON-HERMETIC WORKING
+ * TREE. A suite reading it could observe uncommitted state, so the gate's verdict depended on the very
+ * tree it extracts a commit to avoid. This suite was the clearest offender. The gate now exports
+ * `SSL2_GIT_DIR` (history only) and EMPTIES `SSL2_REPO`, so the fallback below is the EXTRACTION — which
+ * is the correct subject. `SSL2_GIT_DIR` is used only where git HISTORY is genuinely needed.
+ */
+const REPO = join(HERE, '..')
+const GIT_DIR = process.env.SSL2_GIT_DIR && process.env.SSL2_GIT_DIR !== '' ? process.env.SSL2_GIT_DIR : null
+const git = (...a) => execFileSync('git', GIT_DIR ? ['--git-dir', GIT_DIR, ...a] : a,
+  { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 const SRC = readFileSync(join(HERE, 'gate-from-sha.sh'), 'utf8')
 
 /**
@@ -61,6 +73,13 @@ const SRC = readFileSync(join(HERE, 'gate-from-sha.sh'), 'utf8')
  * synthetic, and the subject contains no copy of this file, so recursion is impossible BY CONSTRUCTION
  * rather than by convention. Each run is ~1s.
  */
+/** Build a TEST_MAP body. Kept as one helper so every fixture and mutant shares the header shape. */
+/** The probes gate-from-sha.sh pins as required. Read FROM the script so the two cannot drift. */
+const EXPECTED_RED_SET = (readFileSync(join(HERE, 'gate-from-sha.sh'), 'utf8')
+  .match(/^EXPECTED_RED="([^"]*)"/m)?.[1] ?? '').split(/\s+/).filter(Boolean)
+
+const MAPROWS = (rows) => `| module | suite | tests | notes |\n|---|---|---|---|\n${rows}\n`
+
 const FIXTURE = (() => {
   const d = mkdtempSync(join(tmpdir(), 'ssl2-gatecfg-'))
   mkdirSync(join(d, 'lib'), { recursive: true })
@@ -70,9 +89,20 @@ const FIXTURE = (() => {
   // Reports exactly 60 tests: above the floor of 50, and below the 120 used to prove a raised floor bites.
   writeFileSync(join(d, 'test', 'widget.test.mjs'),
     'console.log("SSL2-COUNT 60")\nconsole.log("widget.test.mjs — TESTS=60 PASSED=60 FAILED=0")\n')
-  writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-    '| module | suite | tests | notes |\n|---|---|---|---|\n| `lib/widget.mjs` | `test/widget.test.mjs` | 60 | fixture |\n')
+  // The fixture must satisfy the gate's OWN rules, including the bidirectional reconcile added for
+  // Zen finding.43 / OBS-GATE H1: every module-like file in the tree needs a row. That includes the
+  // copy of `gate-from-sha.sh` placed here — the fixture is not exempt from the standard it exercises.
+  writeFileSync(join(d, 'docs', 'TEST_MAP.md'), MAPROWS(
+    '| `lib/widget.mjs` | `test/widget.test.mjs` | 60 | fixture |\n'
+    + '| `test/gate-from-sha.sh` | `test/widget.test.mjs` | 60 | the script under test, declared |'))
   copyFileSync(join(HERE, 'gate-from-sha.sh'), join(d, 'test', 'gate-from-sha.sh'))
+  // THE PINNED EXPECTED_RED SET MUST BE PRESENT. Deletion-resistance (R36/OBS-GATE H2) asserts every
+  // required probe exists, so a fixture lacking them fails for THAT reason and masks whatever the test
+  // was actually probing. The fixture therefore models a compliant tree: each required probe exists as a
+  // trivial passing suite. They are `test/*.test.mjs`, so the inventory reconcile excludes them.
+  for (const probe of EXPECTED_RED_SET) {
+    writeFileSync(join(d, 'test', probe), `console.log("SSL2-COUNT 1")\n`)
+  }
   const git = (...a) => execFileSync('git', a, { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   git('init', '-q', '.')
   git('add', '-A')
@@ -217,7 +247,10 @@ test('C04 suites still run under a raised floor (it is a verdict, not a refusal)
 test('D01 the validation appears BEFORE the suite loop in the source', () => {
   // The behavioural check (suitesRan === 0) proves it for the values tested; this proves the ORDERING
   // for every value, including ones nobody thought to test.
-  assert.ok(SRC.indexOf('refuse_config()') < SRC.indexOf('for f in "$WORK"/test/*.test.mjs'),
+  // Anchored on `find "$WORK/test"` since the suite loop moved off a depth-1 glob to a recursive walk
+  // (OBS-GATE H1 "nested invisible"). Pinning the old literal would have made this test pass by
+  // measuring a string that no longer exists.
+  assert.ok(SRC.indexOf('refuse_config()') < SRC.indexOf('find "$WORK/test"'),
     'the floor parse must precede the suite loop')
 })
 test('D02 no invalid class falls back to the floor any more', () => {
@@ -269,8 +302,10 @@ function gateWith(mutate, env = {}) {
     return { rc: typeof er.status === 'number' ? er.status : -1, out: `${er.stdout ?? ''}${er.stderr ?? ''}` }
   }
 }
-const MAP = (rows) => `| module | suite | tests | notes |\n|---|---|---|---|\n${rows}\n`
+const MAP = MAPROWS
 const ROW = '| `lib/widget.mjs` | `test/widget.test.mjs` | 60 | fixture |'
+/** Every mutant map must still declare the copied gate script, or the reconcile fires for that reason. */
+const GATEROW = '| `test/gate-from-sha.sh` | `test/widget.test.mjs` | 60 | script under test |'
 
 test('E01 an ABSENT docs/TEST_MAP.md REFUSES — the SSOT cannot be optional', () => {
   // Deriving the floor set from a file that is not there yields ZERO rows and therefore zero checks,
@@ -295,13 +330,13 @@ test('E03 the unreadable-map guard is a READ test, not just an existence test', 
 })
 test('E04 a TEST_MAP with NO module rows is not a pass', () => {
   // An empty floor set means nothing is held; silence there would be the same bypass as an absent file.
-  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'), MAP('')))
+  const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'), MAP(GATEROW.replace(/^.*$/, ''))))
   assert.notEqual(g.rc, 0, g.out.slice(-300))
   assert.match(g.out, /declares NO modules/)
 })
 test('E05 a module DECLARED but whose suite is absent is caught', () => {
   const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-    MAP('| `lib/widget.mjs` | `test/ghost.test.mjs` | 60 | missing |')))
+    MAP('| `lib/widget.mjs` | `test/ghost.test.mjs` | 60 | missing |\n' + GATEROW)))
   assert.notEqual(g.rc, 0)
   assert.match(g.out, /NO RESOLVABLE SUITE/)
 })
@@ -319,32 +354,32 @@ test('E07 a suite that EXITS NON-ZERO fails the gate', () => {
 })
 test('E08 TEST_MAP DRIFT is detected when the declared count is wrong', () => {
   const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | 59 | off by one |')))
+    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | 59 | off by one |\n' + GATEROW)))
   assert.notEqual(g.rc, 0)
   assert.match(g.out, /TEST_MAP DRIFT/)
   assert.match(g.out, /declares 59 tests.*reports 60/)
 })
 test('E09 a row with an UNPARSEABLE count fails closed', () => {
   const g = gateWith((d) => writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | many | prose |')))
+    MAP('| `lib/widget.mjs` | `test/widget.test.mjs` | many | prose |\n' + GATEROW)))
   assert.notEqual(g.rc, 0)
   assert.match(g.out, /no parseable count/)
 })
-test('E10 an UNDECLARED lib module is caught by the missing-suite walk', () => {
+test('E10 an UNDECLARED module is caught by the inventory reconcile', () => {
   // The glob's remaining job: declaration decides WHAT is held, the glob decides nothing may go
   // undeclared. Without this, a module could escape the floor simply by being left out of the map.
   const g = gateWith((d) => {
     writeFileSync(join(d, 'lib', 'orphan.mjs'), 'export const x = 1\n')
   })
   assert.notEqual(g.rc, 0, g.out.slice(0, 300))
-  assert.match(g.out, /MISSING SUITE: lib\/orphan\.mjs/)
+  assert.match(g.out, /UNDECLARED MODULE: lib\/orphan\.mjs/)
 })
 test('E11 a module declared OUTSIDE lib/ and bin/ IS held to the floor (Zen finding.41)', () => {
   // The whole point of the root fix. A row for a path the old glob never scanned used to escape.
   const g = gateWith((d) => {
     writeFileSync(join(d, 'test', 'tiny.test.mjs'), 'console.log("SSL2-COUNT 7")\n')
     writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-      MAP(`${ROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
+      MAP(`${ROW}\n${GATEROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
     writeFileSync(join(d, 'test', 'some-script.sh'), '#!/usr/bin/env bash\n')
   })
   assert.notEqual(g.rc, 0, g.out.slice(-500))
@@ -354,7 +389,7 @@ test('E12 and the floor for such a row uses the same MIN as everything else', ()
   const g = gateWith((d) => {
     writeFileSync(join(d, 'test', 'tiny.test.mjs'), 'console.log("SSL2-COUNT 7")\n')
     writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
-      MAP(`${ROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
+      MAP(`${ROW}\n${GATEROW}\n| \`test/some-script.sh\` | \`test/tiny.test.mjs\` | 7 | below floor |`))
     writeFileSync(join(d, 'test', 'some-script.sh'), '#!/usr/bin/env bash\n')
   }, { SSL2_TEST_MIN: '5' })
   // MIN clamps up to 50, so 7 is still below floor — a caller cannot lower the bar to admit it.

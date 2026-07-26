@@ -30,6 +30,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -54,7 +55,19 @@ const HERE = dirname(fileURLToPath(import.meta.url))
  * against the LIVE gate and the LIVE declaration bus, so the real repo is the correct subject — the
  * extraction is a snapshot of the standard, not the place the audit runs.
  */
-const REPO = process.env.SSL2_REPO && process.env.SSL2_REPO !== '' ? process.env.SSL2_REPO : join(HERE, '..')
+/**
+ * The repo root for these scripts.
+ *
+ * M3 (OBS-GATE): the gate used to export `SSL2_REPO=$REPO_ROOT` — a handle to the NON-HERMETIC WORKING
+ * TREE. A suite reading it could observe uncommitted state, so the gate's verdict depended on the very
+ * tree it extracts a commit to avoid. This suite was the clearest offender. The gate now exports
+ * `SSL2_GIT_DIR` (history only) and EMPTIES `SSL2_REPO`, so the fallback below is the EXTRACTION — which
+ * is the correct subject. `SSL2_GIT_DIR` is used only where git HISTORY is genuinely needed.
+ */
+const REPO = join(HERE, '..')
+const GIT_DIR = process.env.SSL2_GIT_DIR && process.env.SSL2_GIT_DIR !== '' ? process.env.SSL2_GIT_DIR : null
+const git = (...a) => execFileSync('git', GIT_DIR ? ['--git-dir', GIT_DIR, ...a] : a,
+  { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 // Scripts are taken from the REPO (which may be the extraction) but EXECUTED with cwd = REPO, so their
 // own `git rev-parse --show-toplevel` resolves. Sources are read from HERE so the assertions describe
 // the copy in the commit under test.
@@ -78,7 +91,7 @@ const sh = (script, args, env = {}) => {
  */
 const HEAD = (() => {
   try {
-    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    return git('rev-parse', '--short', 'HEAD').trim()
   } catch { return '' }
 })()
 const gitAvailable = HEAD !== ''
@@ -102,11 +115,16 @@ function fixture(rows) {
  * assertions in both windows rather than going quiet in one.
  */
 function headState() {
+  // M3: this used to hash the WORKING TREE's gate script, which is precisely the non-hermetic handle
+  // OBS-GATE flagged — under the gate the answer depended on uncommitted state. The subject is now the
+  // gate script AS PRESENT IN REPO (the extraction, when run under the gate), compared against the
+  // COMMIT's copy fetched through git history. Hermetic either way: run directly it compares tree vs
+  // HEAD, run under the gate it compares extraction vs HEAD.
   const live = execFileSync('bash', ['-c', 'sha256sum ./test/gate-from-sha.sh | cut -c1-16'],
     { cwd: REPO, encoding: 'utf8' }).trim()
-  const committed = execFileSync('bash', ['-c', 'git show HEAD:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
-    { cwd: REPO, encoding: 'utf8' }).trim()
-  return live === committed ? 'CURRENT' : 'SCOPED'
+  const committed = git('show', 'HEAD:test/gate-from-sha.sh')
+  const committedHash = createHash('sha256').update(committed).digest('hex').slice(0, 16)
+  return live === committedHash ? 'CURRENT' : 'SCOPED'
 }
 const HEAD_STATE = headState()
 /** Summary-line counters expected for one HEAD declaration, given the live gate. */
@@ -370,7 +388,7 @@ test('D15b the suite is running against a resolvable git repo', () => {
   // measuring nothing. Asserted OUT LOUD rather than skipped, because a silent skip in a conformance
   // suite is indistinguishable from a pass.
   assert.equal(gitAvailable, true,
-    `no git repo reachable from ${REPO} — set SSL2_REPO (gate-from-sha.sh exports it)`)
+    `no git history reachable — the gate exports SSL2_GIT_DIR; got '${GIT_DIR ?? ''}'`)
 })
 test('D16 both scripts are executable', () => {
   for (const s of [AUDIT, DECLARE]) {

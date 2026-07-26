@@ -19,7 +19,16 @@ trap 'rm -rf "$WORK"' EXIT
 git -C "$REPO_ROOT" archive "$SHA" | tar -x -C "$WORK" || { echo "FAIL: cannot extract $SHA"; exit 1; }
 RESOLVED="$(git -C "$REPO_ROOT" rev-parse --short "$SHA")"
 
-echo "GATE-FROM-SHA $RESOLVED  (extracted to a temp dir; working tree NOT consulted)"
+# The extraction is what gets GATED. Suites additionally receive SSL2_REPO pointing at the real repo,
+# because some legitimately need git history or the live coordination bus — so the old banner text,
+# "working tree NOT consulted", was FALSE FOR SUITES and a reader would have relied on it. Same class as
+# a JSDoc advertising a removed bypass: the claim outlived the thing it described.
+# OBS-GATE GATE-MED-3: suites used to receive SSL2_REPO=$REPO_ROOT — a handle to the NON-HERMETIC WORKING
+# TREE, which is a git-archive bypass: a suite could read uncommitted state and the gate's verdict would
+# depend on the tree it exists to ignore. My own declarations suite did exactly that.
+# Suites now get SSL2_GIT_DIR (history only, no worktree) and SSL2_REPO is explicitly EMPTIED so a suite
+# that still reads it fails loudly instead of silently resolving to a stale path.
+echo "GATE-FROM-SHA $RESOLVED  (subject = the extracted commit; suites get git HISTORY only, no worktree)"
 
 # docs/TEST_MAP.md IS THE SSOT FOR WHAT GETS HELD TO THE FLOOR (R35), so an unreadable map is not a
 # missing nicety — it is the absence of the standard itself. Deriving from a file that is not there
@@ -39,22 +48,52 @@ echo "--------------------------------------------------------------------------
 # zero tests. The hole was one layer out from the defect the CLI was written to fix: lib/run.mjs existed
 # and nothing called it; then the CLI was called and nothing tested it. A directory the gate never walks
 # cannot be held to any floor, so "which directories count" is itself part of the standard.
+# ── EXISTENCE IS DERIVED FROM THE COMMIT'S OWN INVENTORY, NOT FROM TEST_MAP (Zen finding.43) ─────
+#
+# I made TEST_MAP the SSOT for WHAT IS HELD (R35 root fix) and left the existence walk covering
+# lib/*.mjs and bin/*.mjs only. Zen's mutation: keep the root workflow and the gate script in the tree,
+# DELETE their TEST_MAP rows and their suites — and the gate passed with missing-suites=0, below-floor=0,
+# drift=0. I closed "declared but not scanned" and opened "exists but not declared" for the very same
+# paths. Perfectly symmetrical, and the lesson is Zen's sentence: TEST_MAP CANNOT SOLELY DEFINE EXISTENCE.
+#
+# So the two questions get two independent sources, by design:
+#   WHAT EXISTS  -> `git ls-tree` over the commit: the repo's own inventory, not a hand-maintained glob
+#   WHAT IS HELD -> the TEST_MAP declaration
+# and every existing module must be declared. Neither side can silently shrink: deleting a row is caught
+# here, and adding a directory no longer needs the glob to be remembered — `ls-tree` already sees it.
+#
+# Suites themselves are excluded: `test/*.test.mjs` and `test/ac.mjs` are the instruments, not subjects.
 missing=0
-for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
-  [ -e "$m" ] || continue
-  d="$(basename "$(dirname "$m")")"
-  b="$(basename "$m" .mjs)"
-  if [ ! -f "$WORK/test/$b.test.mjs" ] && ! /usr/bin/grep -q "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null; then
-    echo "  MISSING SUITE: $d/$b.mjs has no test/$b.test.mjs and is not declared in docs/TEST_MAP.md"
+INVENTORY="$(git -C "$REPO_ROOT" ls-tree -r --name-only "$SHA" \
+  | /usr/bin/grep -E '\.(mjs|js|sh)$' \
+  | /usr/bin/grep -vE '^test/.*\.test\.mjs$|^test/ac\.mjs$')"
+if [ -z "$INVENTORY" ]; then
+  echo "  INVENTORY EMPTY — git ls-tree found no module-like file in $RESOLVED; refusing to call that clean"
+  missing=$((missing + 1))
+fi
+for path in $INVENTORY; do
+  if ! /usr/bin/grep -qF "$path" "$WORK/docs/TEST_MAP.md" 2>/dev/null; then
+    echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md row"
     missing=$((missing + 1))
   fi
 done
-
-# R11 carve-out, ratified: an ADVERSE PROBE may sit RED while its defects are open, provided it is
-# declared here and still BLOCKS THE MERGE. It is reported separately so a real regression in a
-# normal suite can never hide inside an expected-RED line — and so "expected-RED" can never quietly
-# become a place to park failures. The count of open defects is printed every run.
-EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs adverse-laundering.test.mjs adverse-binding.test.mjs adverse-ledger.test.mjs"
+# AND THE REVERSE DIRECTION — the reconcile is BIDIRECTIONAL (R36).
+# Existence-implies-declared alone still lets a row point at a module that no longer exists: the row reads
+# as coverage, the floor happily runs its suite, and nothing notices the subject is gone. Both directions
+# or neither: a one-way reconcile is a half-open door.
+while IFS= read -r _row; do
+  [ -z "$_row" ] && continue
+  _rm="$(printf '%s' "$_row" | /usr/bin/grep -oE '`[^`]+`' | head -1 | tr -d '`')"
+  case "$_rm" in ''|module) continue ;; esac
+  case "$_rm" in *.mjs|*.js|*.sh) : ;; *) continue ;; esac
+  if [ ! -f "$WORK/$_rm" ]; then
+    echo "  ORPHAN TEST_MAP ROW: declares $_rm, which does not exist in $RESOLVED"
+    echo "      A row naming a deleted module reads as coverage of something that is gone."
+    missing=$((missing + 1))
+  fi
+done <<INVROWS
+$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" 2>/dev/null)
+INVROWS
 
 # ── SSL2_TEST_MIN IS VALIDATED BEFORE ANY SUITE RUNS, AND AN INVALID VALUE REFUSES THE GATE ──────
 #
@@ -109,11 +148,71 @@ else
   MIN="$RAW"
 fi
 
-total=0; failed=0; suites=0; expected_red=0; contradict=0; red_detail=""
-for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
+# ── EVERY SUITE IS TIME-BOUNDED ─────────────────────────────────────────────────────────────────
+# A non-terminating suite used to hang the gate FOREVER: no verdict, ever. Confirmed with a
+# `setInterval` suite. That is the worst failure shape available to a gate — in cmd3's words, "a gate
+# that returns nothing is worse than one returning the wrong answer, because it reads as ABSENCE rather
+# than BREAKAGE". A hung gate looks like a slow gate, so the natural response is to wait longer.
+# And it is reachable by ordinary work: my own first gate-config suite invoked the gate recursively and
+# would have done exactly this had the harness not had its own timeout.
+# rc=124 is reported as a TIMEOUT and never as expected-red or COUNT-UNREPORTED — a hang is a distinct
+# diagnosis from a silent suite, and collapsing them would hide which one happened.
+SUITE_TIMEOUT="${SSL2_SUITE_TIMEOUT:-300}"
+case "$SUITE_TIMEOUT" in ''|*[!0-9]*) refuse_config "SSL2_SUITE_TIMEOUT is not a plain decimal" ;; esac
+# COUNTS records each suite's FIRST reported count so the floor walk's second execution can be
+# cross-checked against it (see the disagreement guard there).
+COUNTS="$WORK/.ssl2-counts"
+: > "$COUNTS"
+
+# R11 carve-out, ratified: an ADVERSE PROBE may sit RED while its defects are open, provided it is
+# declared here and still BLOCKS THE MERGE. Reported separately so a real regression in a normal suite
+# can never hide inside an expected-RED line.
+#
+# THIS ASSIGNMENT WAS ACCIDENTALLY DELETED BY MY OWN EDIT and restored from git. A span-replace removed
+# the region containing it while I was moving the existence walk, leaving only the two `$EXPECTED_RED`
+# references. The variable was therefore EMPTY: the carve-out could never fire (fail-CLOSED, harmless)
+# and the brand-new deleted-red check could never fire either (fail-OPEN — the exact opposite of its
+# purpose, and invisible because an empty loop reports nothing). Caught by RUNNING the gate, not by
+# re-reading the diff: E14 went red and the cause was three edits away from where it surfaced.
+EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs adverse-laundering.test.mjs adverse-binding.test.mjs adverse-ledger.test.mjs"
+
+# ── THE EXPECTED_RED SET IS PINNED: DELETING A RED PROBE MUST NOT LIFT THE MERGE BLOCK ──────────
+# OBS-GATE GATE-HIGH-2. `EXPECTED_RED` named the probes allowed to sit red, and the suite loop only ever
+# iterated files that EXIST. So deleting a red adverse probe removed its failure, removed the
+# expected-red count, and flipped exit 2 (MERGE BLOCKED) to exit 0 — the defect it encoded never fixed,
+# the block silently gone. That is the meta-defect R36 names: A GATE SATISFIABLE BY DELETING WHAT IT
+# CHECKS IS NOT A GATE. The required SET is therefore asserted, not merely iterated.
+missing_red=0
+for _er in $EXPECTED_RED; do
+  if [ ! -f "$WORK/test/$_er" ] && [ ! -f "$WORK/$_er" ]; then
+    echo "  DELETED EXPECTED-RED PROBE: $_er is in the required set but absent from $RESOLVED"
+    echo "      Removing a red probe removes its failure AND its merge block. The defect it encoded is"
+    echo "      not fixed by deleting the thing that detects it."
+    missing_red=$((missing_red + 1))
+  fi
+done
+
+total=0; failed=0; suites=0; expected_red=0; contradict=0; timedout=0; red_detail=""
+# NESTED SUITES ARE DISCOVERED. This was `"$WORK"/test/*.test.mjs`, a depth-1 glob, so a suite in
+# `test/sub/` was never executed — invisible rather than failing (OBS-GATE GATE-HIGH-1, "nested
+# invisible"). `find` walks the tree, so adding a subdirectory cannot hide a suite from the gate.
+for f in $(find "$WORK/test" -type f \( -name '*.test.mjs' -o -name 'ac.mjs' \) | sort) ; do
   [ -e "$f" ] || continue
   suites=$((suites + 1))
-  out="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${f#"$WORK"/}" 2>&1)"; rc=$?
+  out="$(cd "$WORK" && SSL2_GIT_DIR="$REPO_ROOT/.git" SSL2_REPO="" timeout "$SUITE_TIMEOUT" node "${f#"$WORK"/}" 2>&1)"; rc=$?
+  if [ "$rc" -eq 124 ]; then
+    echo "  $(basename "$f"): TIMED OUT after ${SUITE_TIMEOUT}s — a suite that never returns yields no verdict"
+    timedout=$((timedout + 1)); failed=$((failed + 1))
+    continue
+  fi
+  # OBS-GATE GATE-LOW-7: this took `head -1`, so a suite printing a marker early (a banner, a fixture
+  # echo) and diverging later was scored on the first one — ordering-dependent. A suite emitting anything
+  # other than exactly ONE marker is now refused rather than silently resolved in its favour.
+  nmark="$(printf '%s' "$out" | /usr/bin/grep -cE 'SSL2-COUNT [0-9]+')"
+  if [ "$nmark" -gt 1 ]; then
+    echo "  $(basename "$f"): emitted $nmark SSL2-COUNT markers — ambiguous, refusing to pick one"
+    failed=$((failed + 1)); continue
+  fi
   n="$(printf '%s' "$out" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
   if [ -z "$n" ]; then
     n="$(printf '%s' "$out" | /usr/bin/grep -oE '[0-9]+/[0-9]+ tests' | head -1 | cut -d/ -f1)"
@@ -140,6 +239,7 @@ for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
     continue
   fi
   printf '  %-26s rc=%s tests=%s\n' "$base" "$rc" "$n"
+  printf '%s %s\n' "$base" "$n" >> "$COUNTS"
   total=$((total + n))
   [ "$rc" -ne 0 ] && failed=$((failed + 1))
   # ── A PROBE'S PRINTED COUNT MUST AGREE WITH ITS OWN EXIT CODE ──────────────────────────────────
@@ -176,6 +276,24 @@ echo "--------------------------------------------------------------------------
 # two front doors cannot disagree about the standard they share.
 echo "--------------------------------------------------------------------------"
 echo "T50 FLOOR — per-module test count (>= $MIN) + TEST_MAP declaration check"
+# ── TWO ACCEPTED RESIDUALS, STATED RATHER THAN PAPERED OVER ──────────────────────────────────────
+# OBS-GATE GATE-MED-4 and GATE-MED-5 are real and NOT fixed here, and their own recommended remedy was
+# to say so plainly instead of manufacturing a fix. Recorded at the point of use, because a residual
+# documented only in a receipt becomes a residual nobody knows about.
+#
+# M4 — THE FLOOR RESTS ON A SELF-ATTESTED COUNT. `SSL2-COUNT N` is printed by the suite being measured.
+#      A suite running 3 assertions that prints 999 passes both the floor and the drift check, because
+#      drift compares the map's typed number against that SAME self-report. So the floor is NOT
+#      Goodhart-proof and this gate does not claim it is. What IS enforced: the number is reproducible
+#      (two executions, compared), bound to a commit, and equal to its declaration.
+#      Rejected as a false fix: counting `test(` in the source — gameable in exactly the same way.
+# M5 — SHARED SUITES ATTRIBUTE THE WHOLE SUITE COUNT TO EVERY COVERED MODULE. schemas.test.mjs(114)
+#      counts for schemas.mjs AND validate.mjs; frontdoor.test.mjs(142) for both bin entry points. A
+#      shared suite with 50 tests all exercising module A passes the floor for module B too. Enforcing
+#      per-module would need per-test tagging, which does not exist. Declared shared rows are REPORTED
+#      below so the double-attribution is visible rather than silent.
+echo "  RESIDUALS (not enforced, stated): M4 SSL2-COUNT is self-attested; M5 shared suites attribute their"
+echo "             full count to every covered module. See the notes in this script at the T50 block."
 below=0
 drift=0
 # ── THE FLOOR SET IS DERIVED FROM docs/TEST_MAP.md, NOT FROM A HARDCODED GLOB (R35 root fix) ─────
@@ -216,6 +334,12 @@ while IFS= read -r row; do
   else
     suite="$WORK/test/$b.test.mjs"
   fi
+  # OBS-GATE GATE-LOW-6: `[ -f ]` FOLLOWS SYMLINKS, so `test/bar.test.mjs` committed as a symlink to
+  # another suite (git mode 120000) lent its 60 tests to a module with none. Rejected explicitly.
+  if [ -L "$suite" ]; then
+    echo "  $m -> $(basename "$suite") is a SYMLINK — a linked suite launders another module's count"
+    below=$((below + 1)); continue
+  fi
   if [ ! -f "$suite" ]; then
     # Shared coverage is legitimate but must be DECLARED in docs/TEST_MAP.md (R8 "no padding").
     # An undeclared module with no suite is already a hard FAIL above; here we resolve the declared
@@ -231,17 +355,43 @@ while IFS= read -r row; do
     echo "  $m -> NO RESOLVABLE SUITE — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
-  sout="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${suite#"$WORK"/}" 2>&1)"
+  sout="$(cd "$WORK" && SSL2_GIT_DIR="$REPO_ROOT/.git" SSL2_REPO="" timeout "$SUITE_TIMEOUT" node "${suite#"$WORK"/}" 2>&1)"
+  if [ "$?" -eq 124 ]; then
+    echo "  $m -> $(basename "$suite") TIMED OUT after ${SUITE_TIMEOUT}s during the floor scan"
+    timedout=$((timedout + 1)); below=$((below + 1)); continue
+  fi
   sn="$(printf '%s' "$sout" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
   if [ -z "$sn" ]; then
     echo "  $m -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
+  # EACH SUITE IS EXECUTED TWICE — once in the loop above, once here — AND THE COUNTS ARE COMPARED.
+  # They never used to be. I built a suite reporting 60 on its first run and 999 on its second: the gate
+  # TOTALLED 60, FLOOR-SCANNED 999, reported drift=0 when the map declared 999, and printed
+  # "GATE: PASS ... this number IS reproducible from the sha" — violating that claim inside one run while
+  # holding two contradictory counts for one suite. The drift check cannot catch it: drift compares the
+  # DECLARATION to the SECOND run, so declaring the second number satisfies it while the total silently
+  # uses the first.
+  # Refusing on disagreement rather than caching the first count is deliberate: caching would HIDE the
+  # non-determinism, and a suite whose count moves between two runs seconds apart is reporting something
+  # a gate should name, not smooth over.
+  first="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | awk '{print $2}' | head -1)"
+  if [ -n "$first" ] && [ "$first" -ne "$sn" ]; then
+    echo "      COUNT DISAGREEMENT: $(basename "$suite") reported $first in the suite pass and $sn in the"
+    echo "      floor pass — the same suite, the same commit, one run. The total would use one number and"
+    echo "      the floor the other, so neither is trustworthy."
+    contradict=$((contradict + 1))
+  fi
   if [ "$sn" -lt "$MIN" ]; then
     echo "  $m -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
     below=$((below + 1))
   else
-    printf '  %-24s -> %-26s %s tests\n' "$m" "$(basename "$suite")" "$sn"
+    shared="$(/usr/bin/grep -cF "$(basename "$suite")" "$WORK/docs/TEST_MAP.md")"
+    if [ "$shared" -gt 1 ]; then
+      printf '  %-24s -> %-26s %s tests  [SHARED x%s — M5 residual]\n' "$m" "$(basename "$suite")" "$sn" "$shared"
+    else
+      printf '  %-24s -> %-26s %s tests\n' "$m" "$(basename "$suite")" "$sn"
+    fi
   fi
   # ── DECLARED COUNT MUST EQUAL THE MEASURED COUNT ────────────────────────────────────────────────
   # docs/TEST_MAP.md carries a test count per module and NOTHING CHECKED IT. Three rows had drifted
@@ -270,8 +420,8 @@ $MODULE_ROWS
 MAPROWS
 
 echo "--------------------------------------------------------------------------"
-echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below; map-drift=$drift; counter-contradictions=$contradict"
-if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ] || [ "$drift" -ne 0 ] || [ "$contradict" -ne 0 ]; then
+echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; deleted-red=$missing_red; below-floor=$below; map-drift=$drift; counter-contradictions=$contradict; timeouts=$timedout"
+if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$missing_red" -ne 0 ] || [ "$below" -ne 0 ] || [ "$drift" -ne 0 ] || [ "$contradict" -ne 0 ]; then
   echo "GATE: FAIL at $RESOLVED"
   exit 1
 fi
