@@ -601,6 +601,46 @@ test('W4-14 no projection between verify and adversary drops the evidence again'
   }
 })
 
+test('W4-15 the new schema is SATISFIABLE from what ranked actually provides', () => {
+  // Prompt/schema AGREEMENT (W4-11/12) is not the same as SATISFIABILITY. A schema requiring a field the
+  // pipeline never produces breaks at runtime exactly like a mismatched prompt — and since no test
+  // executes a workflow, neither failure would surface anywhere else. Constructed from ONLY the fields
+  // the RRF row now carries, so it proves the chain reaches synthesis intact.
+  const row = {
+    name: 'Zellij CLI', url: 'https://zellij.dev/x', kind: 'docs', clusters: ['docs'],
+    key_facts: ['dump-screen accepts --pane-id'], excerpt: 'The --pane-id flag addresses a pane directly',
+  }
+  const out = {
+    resource_table: [{ ...row, role: 'primary' }],
+    spine_claims: [{ claim: 'panes can be addressed by id', supported_by: [row.url], excerpts: [row.excerpt] }],
+    gaps: ['no coverage of remote panes'],
+  }
+  assert.deepEqual(validate(extract('SYNTH_SCHEMA'), out).errors, [])
+})
+test('W4-16 the v1 shape is now REJECTED — the migration is enforced, not just declared', () => {
+  const v1 = {
+    resource_table: [{ name: 'x', url: 'u', kind: 'k', role: 'r', clusters: ['c'] }],
+    spine_claims: ['a bare string'],
+    gaps: [],
+  }
+  assert.ok(validate(extract('SYNTH_SCHEMA'), v1).errors.length > 0)
+})
+test('W4-17 an empty key_facts array is rejected — evidence, not an empty box', () => {
+  const bad = {
+    resource_table: [{ name: 'x', url: 'u', kind: 'k', role: 'r', clusters: ['c'], key_facts: [], excerpt: 'e' }],
+    spine_claims: [{ claim: 'c', supported_by: ['u'], excerpts: ['e'] }], gaps: [],
+  }
+  assert.ok(validate(extract('SYNTH_SCHEMA'), bad).errors.length > 0)
+})
+test('W4-18 an UNCITED spine claim is rejected', () => {
+  // The v1 defect in miniature: an assertion with nothing to check it against.
+  const bad = {
+    resource_table: [{ name: 'x', url: 'u', kind: 'k', role: 'r', clusters: ['c'], key_facts: ['f'], excerpt: 'e' }],
+    spine_claims: [{ claim: 'c', supported_by: [], excerpts: ['e'] }], gaps: [],
+  }
+  assert.ok(validate(extract('SYNTH_SCHEMA'), bad).errors.length > 0)
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`workflow-conformance.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
