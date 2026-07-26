@@ -380,30 +380,35 @@ test('D16 both scripts are executable', () => {
 
 // ═══ E. the live bus, READ ONLY ═════════════════════════════════════════════════════════════════
 
-test('E01 a CURRENT declaration exists, UNLESS the gate itself is mid-change', () => {
-  // THIRD TIME I have written a freshness assertion that cannot be satisfied during the very operation
-  // it protects. E02 demanded HEAD be declared (deadlocking the gate that declares it); this demanded a
-  // CURRENT declaration — but editing `gate-from-sha.sh` changes its hash, so EVERY declaration becomes
-  // legitimately SCOPED until a new one is issued against the committed gate. The assertion therefore
-  // failed exactly while the standard was being improved.
+test('E01 declarations exist, the audit classifies them, and NONE is DIRTY', () => {
+  // FOURTH INSTANCE of the same self-inflicted pattern, and the one that finally names it.
   //
-  // THE PATTERN WORTH NAMING: a staleness check must account for the window in which the STANDARD is
-  // being changed, or it forbids changing the standard. So the carve-out is explicit and narrow — a
-  // dirty gate script is the only excuse, and it is verified, not assumed.
+  // This assertion has now failed three ways: as "HEAD must be declared" (E02, deadlocked the gate that
+  // declares it), as "a CURRENT declaration must exist" (failed the moment the gate script was edited),
+  // and as "...unless the gate is mid-change" — which covered the DIRTY window and still failed in the
+  // window between COMMITTING a gate change and declaring against it. I patched the window twice
+  // instead of asking the real question.
+  //
+  // THE REAL QUESTION: no gate-resident assertion about declaration FRESHNESS can be satisfiable,
+  // because declaring happens AFTER the gate passes. The dependency is circular by construction, and
+  // every carve-out is just a window I have not hit yet. Freshness is an institutional rule (CMD1's R28:
+  // no feature commit while HEAD undeclared) enforced by the party who can see the whole sequence — not
+  // an invariant a step INSIDE that sequence can assert about its own future.
+  //
+  // What IS gate-appropriate is everything independent of the declare step: that declarations exist, that
+  // the audit can classify them, and that none was issued against a working tree rather than a commit.
+  // DIRTY is a statement about the past, so it is checkable now.
   const r = sh(AUDIT, ['S1010921-ssl2'])
   if (/NO DECLARATIONS FOUND/.test(r.out)) {
     // atuin unavailable in this environment is a legitimate outcome, not a failure of the audit.
     assert.match(r.out, /NOT a pass/)
     return
   }
-  if (/current=[1-9]/.test(r.out)) return
-  const live = execFileSync('bash', ['-c', 'sha256sum ./test/gate-from-sha.sh | cut -c1-16'],
-    { cwd: REPO, encoding: 'utf8' }).trim()
-  const committed = execFileSync('bash', ['-c', 'git show HEAD:test/gate-from-sha.sh | sha256sum | cut -c1-16'],
-    { cwd: REPO, encoding: 'utf8' }).trim()
-  assert.notEqual(live, committed,
-    'no CURRENT declaration exists AND the gate matches HEAD — the sentinel is genuinely stale')
+  assert.match(r.out, /AUDIT: current=\d+ scoped=\d+ dirty=\d+ unresolved=\d+/, 'the audit must classify')
+  assert.match(r.out, /dirty=0/, 'a verdict issued against a working tree is never acceptable')
+  assert.equal(/UNRESOLVED/.test(r.out), false, 'every declaration must name a commit in this repo')
 })
+
 test('E02 IF HEAD is declared, it is CURRENT — never SCOPED or DIRTY', () => {
   // My first version required HEAD to BE declared, which created a circular dependency I had just
   // built: the gate runs this suite, the suite demanded HEAD be declared, and declaring requires the
