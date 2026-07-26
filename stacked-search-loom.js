@@ -539,7 +539,16 @@ const clusterResults = await pipeline(
   },
   (fetch, c) => {
     if (!fetch || !fetch.resources || fetch.resources.length === 0) return null
-    const list = fetch.resources.map((r) => `${r.name} — ${r.url}  [fetch:${r.fetch_status || '?'}]`).join('\n')
+    // E2: this projected to name/url/fetch_status, so the agent was TOLD to "carry through its
+    // key_facts from the fetch step — do not re-derive" (below) while never being HANDED them. The
+    // only way to satisfy that instruction was to re-derive or invent. Same evidence-drop class as
+    // finding.35, one boundary earlier: hand over what the next stage is required to preserve.
+    const list = fetch.resources.map((r) => {
+      const facts = Array.isArray(r.key_facts) && r.key_facts.length
+        ? `\n    key_facts: ${JSON.stringify(r.key_facts)}` : ''
+      const what = r.what_it_is ? `\n    what_it_is: ${r.what_it_is}` : ''
+      return `${r.name} — ${r.url}  [fetch:${r.fetch_status || '?'}]${what}${facts}`
+    }).join('\n')
     const weak = fetch.resources.filter((r) => r.fetch_status === 'FOOTER-ONLY' || r.fetch_status === 'UNFETCHED')
     const retry = weak.length
       ? `\nRETRY QUEUE — these rendered FOOTER-ONLY/UNFETCHED; WebFetch them AGAIN (try a deeper path, a raw/README URL, or an alternate page) before deciding:\n${weak.map((r) => `${r.name} — ${r.url}`).join('\n')}\n`
