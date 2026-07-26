@@ -257,24 +257,84 @@ const FETCH_SCHEMA = {
   },
 }
 
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// V2 CONTRACT, INLINED BY NECESSITY — kept honest by test/workflow-conformance.test.mjs
+//
+// This file is a WORKFLOW SCRIPT: it runs in a sandbox with no module resolution, so it CANNOT
+// `import` from lib/schemas.mjs even though that is the SSOT. The duplication is forced by the
+// runtime, not chosen. What is chosen is whether the copy is allowed to drift — and it had:
+//
+//   v1 shipped `dropped: array<string>` — "name + why void/unreachable" as free prose.
+//
+// A void recorded as a sentence cannot be resolved, cannot be counted against a receipt's void_count,
+// and cannot be ingested by a downstream loom: `ingestUpstreamVoids` would quarantine every entry. So
+// the entry point a user actually invokes was emitting adverse evidence in a shape nothing downstream
+// could read, while lib/ grew a structured register beside it. That is why the same conformance
+// discipline that catches TEST_MAP drift is applied here: if the copies cannot be shared, the copies
+// must be ASSERTED equal. `VOID_REASONS`/`STAGES` below must stay identical to schemas.mjs.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Mirrors schemas.mjs VOID_REASONS. Conformance-tested — and the test earned its keep immediately: my
+ * first version of this line read `[... 'superseded', 'out_of_scope']`, inventing a reason the SSOT does
+ * not have and omitting `low_trust`. I typed the enum from memory while writing a comment claiming it
+ * mirrored the SSOT. That is the exact drift this whole section exists to prevent, committed by the
+ * person adding the prevention.
+ */
+const VOID_REASONS = ['unreachable', 'contradicted', 'fabricated', 'low_trust', 'superseded']
+/**
+ * Mirrors schemas.mjs STAGES. Also caught wrong on the first pass: I wrote `decompose` first and dropped
+ * `stack`, because THIS FILE HAS A 'Decompose' PHASE and the name felt inevitable. But the contract's
+ * STAGES are the evidence-chain stages a void can be observed AT — fetch, verify, synthesize, adversary,
+ * stack — not this workflow's display phases. Conflating a pipeline's phase names with the contract's
+ * stage enum is how a plausible value gets into a shared vocabulary. A void found while decomposing is
+ * recorded at the stage where the evidence was actually touched.
+ */
+const STAGES = ['fetch', 'verify', 'synthesize', 'adversary', 'stack']
+/** Mirrors schemas.mjs PATTERNS.FACT_ID. Conformance-tested. */
+const FACT_ID_PATTERN = '^[0-9a-f]{16}$'
+
+/** Mirrors schemas.mjs VOID_ENTRY_SCHEMA — a void that identifies nothing is unauditable (Zen F2). */
+const VOID_ENTRY_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['reason', 'stage', 'observed_at'],
+  anyOf: [{ required: ['fact_id'] }, { required: ['source_url'] }],
+  properties: {
+    fact_id: { type: 'string', pattern: FACT_ID_PATTERN },
+    source_url: { type: 'string' },
+    claim: { type: 'string', description: 'REQUIRED when reason=fabricated — what the void invalidated' },
+    reason: { type: 'string', enum: VOID_REASONS },
+    stage: { type: 'string', enum: STAGES },
+    observed_at: { type: 'string', description: 'VOLATILE — excluded from the hashed core, but REQUIRED so a void is always dated' },
+  },
+}
+
 const VERIFY_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['cluster', 'verified', 'dropped'],
+  required: ['cluster', 'verified', 'void_register'],
   properties: {
     cluster: { type: 'string' },
     verified: {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['name', 'url', 'kind', 'what_it_is', 'reachable', 'confidence', 'fetch_status', 'version_sensitive'],
+        required: ['name', 'url', 'kind', 'what_it_is', 'reachable', 'confidence', 'fetch_status', 'version_sensitive', 'fact_ids', 'content_sha256'],
         properties: {
           name: { type: 'string' }, url: { type: 'string' }, kind: { type: 'string' },
           what_it_is: { type: 'string' }, reachable: { type: 'boolean' }, confidence: { type: 'number' },
           fetch_status: { type: 'string' }, version_sensitive: { type: 'boolean' },
+          // AC-1.b: a verified resource must carry RESOLVABLE ledger ids. `minItems: 1` and a resolver
+          // prove EXISTENCE, never SUPPORT — relevance is the adversary's job, not this schema's.
+          fact_ids: {
+            type: 'array', minItems: 1, uniqueItems: true,
+            items: { type: 'string', pattern: FACT_ID_PATTERN },
+            description: 'resolvable ledger ids; unique and hex-shaped',
+          },
+          content_sha256: { type: 'string' },
         },
       },
     },
-    dropped: { type: 'array', items: { type: 'string', description: 'name + why void/unreachable' } },
+    void_register: { type: 'array', items: VOID_ENTRY_SCHEMA },
   },
 }
 
@@ -429,9 +489,21 @@ const clusterResults = await pipeline(
     return agent(
       `Citation critic (judge outside the loop). Cluster: "${c.key}". Default to disbelief.\n` +
       `For each resource, WebFetch its URL and confirm it resolves to a real, on-topic page. Mark reachable + 0..1 confidence. ` +
-      `A URL that cannot be confirmed is VOID → 'dropped' with the reason. Down-weight confidence for anything still FOOTER-ONLY after retry. ` +
-      `Preserve fetch_status + version_sensitive on each verified item.\n${retry}\n${list}\n\n` +
-      `Return verified resources in 'verified', rejects in 'dropped'.`,
+      // THE PROMPT HAD TO MOVE WITH THE SCHEMA. It still said "VOID → 'dropped' with the reason" after
+      // VERIFY_SCHEMA required `void_register`, so the agent would have emitted the v1 field, failed
+      // validation, and the whole verify stage would have returned null — a schema migration that
+      // silently breaks the runtime. Nothing catches that here because a workflow is not executed by
+      // any test, which is exactly why the conformance suite asserts the prompt and the schema agree.
+      `A URL that cannot be confirmed is VOID → add a 'void_register' ENTRY, not a sentence. Each entry is an ` +
+      `OBJECT: {source_url, reason, stage:"verify", observed_at:"<ISO8601>"} where reason is one of ` +
+      `${VOID_REASONS.join(' | ')}. A void recorded as prose cannot be resolved, counted, or ingested by a ` +
+      `downstream loom — it would be quarantined. Include 'claim' when reason=fabricated.\n` +
+      `Down-weight confidence for anything still FOOTER-ONLY after retry. ` +
+      `Preserve fetch_status + version_sensitive on each verified item, and carry its fact_ids ` +
+      `(16-lowercase-hex ledger ids, at least one, unique) plus content_sha256 of the fetched body. ` +
+      `fact_ids prove the evidence EXISTS; they do not assert it supports anything — relevance is the ` +
+      `adversary's call, not yours.\n${retry}\n${list}\n\n` +
+      `Return verified resources in 'verified', and every rejection as a structured entry in 'void_register'.`,
       { agentType: 'architect-scout', phase: 'Citation Verify', label: `verify:${c.key}`, schema: VERIFY_SCHEMA },
     )
   },
@@ -523,9 +595,20 @@ const broaden = await agent(
 
 // TRUST LEDGER — the honest separation (verified vs interpreted), reported, not faked.
 const supported = adversary ? adversary.verdicts.filter((v) => v.verdict === 'SUPPORTED').length : null
+
+// THE VOID REGISTER IS NOW CARRIED. NOTHING CONSUMED v1's `dropped`.
+// Every cluster's citation critic was asked for its rejections, the agent produced them, the schema
+// accepted them — and no line of this file ever read the field. The adverse-evidence channel was
+// collected and dropped on the floor, so a reader of the result could not tell a clean run from one
+// where half the sources were unreachable. That is worse than not asking: it looks like AC-3 coverage.
+// A void register is only evidence if something downstream can READ it, so it is aggregated here,
+// cluster-tagged, and counted beside the verified set it is the counterweight to.
+const voidRegister = liveClusters.flatMap((v) => (v.void_register || []).map((e) => ({ ...e, cluster: v.cluster })))
 return {
-  loom_version: '3.3',
-  schema_version: 1,
+  loom_version: '3.4',
+  // BUMPED. v1 emitted `dropped: array<string>`; consumers keying on schema_version 1 would otherwise
+  // be handed a differently-shaped adverse channel under the old number.
+  schema_version: 2,
   mission: TOPIC,
   mission_source: MISSION_SOURCE,
   mission_type: MISSION_TYPE,
@@ -541,6 +624,9 @@ return {
     spine_supported: supported,                          // of the interpretation, how much the verified set actually backs
     lowest_confidence: lowConf,
     recency_high_risk: recency ? recency.checks.filter((c) => c.stale_risk === 'HIGH').map((c) => c.name) : [],
+    // Reported BESIDE the verified count, deliberately. A trust ledger showing only what survived is a
+    // survivorship report, not a ledger — the reader needs the denominator to judge the numerator.
+    voided: voidRegister.length,
   },
   ranked,
   synthesis,
@@ -549,4 +635,5 @@ return {
   recency,
   broaden,
   verified: allVerified,
+  void_register: voidRegister,
 }
