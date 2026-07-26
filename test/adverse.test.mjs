@@ -67,11 +67,17 @@ rec('OUTCOME-unknown-collapses-enum',C.worseOutcome('ok','nonsense'),'refused')
 rec('CANON-Date-refused',thrown(()=>C.canonicalJson(new Date(0))),true); rec('CANON-RegExp-refused',thrown(()=>C.canonicalJson(/x/)),true); rec('CANON-sparse-refused',thrown(()=>C.canonicalJson(new Array(2))),true)
 
 for(const r of rows) console.log(`${r.pass?'EXPECTED':'DEFECT'} ${r.id}: observed=${JSON.stringify(r.observed)} expected=${JSON.stringify(r.expected)}${r.detail?` :: ${r.detail}`:''}`)
-const defects=rows.filter(r=>!r.pass); console.log(`SUMMARY defects=${defects.length}/${rows.length}`); process.exitCode=defects.length?1:0
+const defects=rows.filter(r=>!r.pass)
+// The reported count is BOUND to the adjudication moment (R22). Reading `rows.length` again after
+// the report let a row appended LATER inflate the gate's count while never being adjudicated: the
+// SUMMARY said 0/19 while the count said 20. A count read after the decision is a different number,
+// and the gate consumes the count.
+const SSL2_ADJUDICATED = rows.length
+console.log(`SUMMARY defects=${defects.length}/${SSL2_ADJUDICATED}`); process.exitCode=defects.length?1:0
 
 // --- gate integration: report a machine-readable count like every other suite ---------------
-console.log(`\nSSL2-COUNT ${rows.length}`)
-console.log(`adverse.test.mjs — ROWS=${rows.length} EXPECTED=${rows.length - defects.length} DEFECTS=${defects.length}`)
+console.log(`\nSSL2-COUNT ${SSL2_ADJUDICATED}`)
+console.log(`adverse.test.mjs — ROWS=${SSL2_ADJUDICATED} EXPECTED=${SSL2_ADJUDICATED - defects.length} DEFECTS=${defects.length}`)
 if (defects.length) {
   console.error(`\nEXPECTED-RED: ${defects.length} adverse defect(s) remain open (R11 carve-out; MERGE-BLOCKING per R16).`)
   for (const d of defects) console.error(`  - ${d.id}`)

@@ -39,7 +39,11 @@ try { const C = await import(pathToFileURL(join(root, 'lib/canonical.mjs'))); C.
 rec('ROOT-NONPLAIN-FACT-REFUSED', exoticThrew, 'evidenceRoot accepted Date as a fact object')
 for (const row of rows) console.log(`${row.pass ? 'EXPECTED' : 'DEFECT'} ${row.id} :: ${row.detail}`)
 const defects = rows.filter((r0) => !r0.pass)
+// The reported count is BOUND to the adjudication moment (R22): reading `rows.length` again later
+// let a row appended AFTER the report inflate the gate's count while never being adjudicated — the
+// SUMMARY said 0/19 while the count said 20. A count read after the decision is a different number.
+const SSL2_ADJUDICATED = rows.length
 console.log(`SUMMARY defects=${defects.length}/${rows.length}`)
 process.exitCode = defects.length ? 1 : 0
 
-console.log(`\nSSL2-COUNT ${rows.length}`)
+console.log(`\nSSL2-COUNT ${SSL2_ADJUDICATED}`)

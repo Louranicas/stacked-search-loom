@@ -1291,30 +1291,6 @@ console.log('─'.repeat(110))
 
 let passed = 0
 const failures = []
-for (const [name, fn] of TESTS) {
-  try {
-    await fn()
-    passed++
-    console.log(`PASS  ${name}`)
-  } catch (err) {
-    failures.push([name, err])
-    console.log(`FAIL  ${name}\n        ${err && err.message ? String(err.message).split('\n')[0] : err}`)
-  }
-}
-
-console.log('─'.repeat(110))
-try {
-  rmSync(ROOT, { recursive: true, force: true })
-} catch (err) {
-  console.log(`WARN  scratch cleanup failed: ${err.message}`)
-}
-
-if (failures.length > 0) {
-  console.error(`\nFAIL — ${failures.length}/${TESTS.length} tests failed, ${passed} passed.`)
-  for (const [name, err] of failures) console.error(`  ${name}: ${err && err.stack ? err.stack.split('\n').slice(0, 3).join('\n    ') : err}`)
-  process.exit(1)
-}
-
 test('F5a OBSERVER F5: an HONEST strict receipt with partial coverage VERIFIES from disk', () => {
   // sealReceipt used to persist finalOutcome's SEEDED census (every KNOWN_GATES key at 0), so the
   // record of which gates were never computed was destroyed BY THE ACT OF SEALING. At rest every gate
@@ -1357,7 +1333,51 @@ test('F5d a LAUNDERED receipt (outcome forced to ok, re-hashed) is still REFUSED
   assert.match(v.reason, /outcome_not_derived_from_gates/)
 })
 
-console.log(`SSL2-COUNT ${TESTS.length}`)
+for (const [name, fn] of TESTS) {
+  try {
+    await fn()
+    passed++
+    console.log(`PASS  ${name}`)
+  } catch (err) {
+    failures.push([name, err])
+    console.log(`FAIL  ${name}\n        ${err && err.message ? String(err.message).split('\n')[0] : err}`)
+  }
+}
+
+console.log('─'.repeat(110))
+try {
+  rmSync(ROOT, { recursive: true, force: true })
+} catch (err) {
+  console.log(`WARN  scratch cleanup failed: ${err.message}`)
+}
+
+// MECHANISM, not vigilance (R22). Four F5 tests were REGISTERED after the runner loop had already
+// executed: they inflated TESTS.length from 119 to 123 and NEVER RAN, so the reported count grew while
+// nothing was proven — and I read the +4 as proof and committed a "verified" claim on it. THE COUNT WAS
+// THE PROXY. This is the third time I have landed tests after a report block, so it needs a guard
+// rather than more care: executed must EQUAL registered, or the suite fails naming the gap.
+const executed = passed + failures.length
+if (executed !== TESTS.length) {
+  console.error(`\nFAIL — ${TESTS.length} tests REGISTERED but only ${executed} EXECUTED.`)
+  console.error('  A test registered after the runner loop never runs while still inflating the count.')
+  console.error(`  Unexecuted: ${TESTS.slice(executed).map(([n]) => n).join(', ') || '(unknown)'}`)
+  process.exit(1)
+}
+
+if (failures.length > 0) {
+  console.error(`\nFAIL — ${failures.length}/${TESTS.length} tests failed, ${passed} passed.`)
+  for (const [name, err] of failures) console.error(`  ${name}: ${err && err.stack ? err.stack.split('\n').slice(0, 3).join('\n    ') : err}`)
+  process.exit(1)
+}
+
+
+// THE COUNT REPORTS WHAT EXECUTED, NOT WHAT REGISTERED (R22). It was `TESTS.length`, so four tests
+// registered after the runner loop inflated it 119->123 while never running — and I read the +4 as
+// proof they ran. My first guard compared executed to registered, but it runs BEFORE a late
+// registration can happen, so it could not see one either: a guard placed in the same stream it
+// guards has the same blind spot. Reporting the EXECUTED count removes the blind spot entirely,
+// because a test that never ran cannot contribute to it.
+console.log(`SSL2-COUNT ${passed + failures.length}`)
 console.log(`\nPASS — ${passed}/${TESTS.length} tests passed (lib/receipt.mjs).`)
 console.log('Scope: finalOutcome chokepoint (R2 two-class + exhaustive 2^6 sweep + structural OK_REQUIRES guard),')
 console.log('       core/envelope hash split proven on disk (tamper FAIL / envelope-mutation PASS), fail-soft /runs ledger.')

@@ -60,7 +60,11 @@ for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
 }
 for (const r of rows) console.log(`${r.pass ? 'EXPECTED' : 'DEFECT'} ${r.id}: observed=${JSON.stringify(r.observed)} expected=${JSON.stringify(r.expected)}`)
 const defects = rows.filter((r) => !r.pass)
+// The reported count is BOUND to the adjudication moment (R22): reading `rows.length` again later
+// let a row appended AFTER the report inflate the gate's count while never being adjudicated — the
+// SUMMARY said 0/19 while the count said 20. A count read after the decision is a different number.
+const SSL2_ADJUDICATED = rows.length
 console.log(`SUMMARY defects=${defects.length}/${rows.length}`)
 process.exitCode = defects.length ? 1 : 0
 
-console.log(`\nSSL2-COUNT ${rows.length}`)
+console.log(`\nSSL2-COUNT ${SSL2_ADJUDICATED}`)

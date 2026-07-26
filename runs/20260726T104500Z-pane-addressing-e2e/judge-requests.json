@@ -1,0 +1,110 @@
+[
+  {
+    "judge": "judge-0",
+    "claim": "zellij dump-screen accepts a pane id",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-1",
+    "claim": "zellij dump-screen accepts a pane id",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-2",
+    "claim": "zellij dump-screen accepts a pane id",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-0",
+    "claim": "kubernetes requests are for scheduling not enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "e1a2a5fbc5deb467",
+        "excerpt": "requests are used for scheduling",
+        "text": "kubernetes requests are for scheduling not enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-1",
+    "claim": "kubernetes requests are for scheduling not enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "e1a2a5fbc5deb467",
+        "excerpt": "requests are used for scheduling",
+        "text": "kubernetes requests are for scheduling not enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-2",
+    "claim": "kubernetes requests are for scheduling not enforcement",
+    "facts_supplied": [
+      {
+        "fact_id": "e1a2a5fbc5deb467",
+        "excerpt": "requests are used for scheduling",
+        "text": "kubernetes requests are for scheduling not enforcement"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-0",
+    "claim": "pane id writes are proven safe",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-1",
+    "claim": "pane id writes are proven safe",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  },
+  {
+    "judge": "judge-2",
+    "claim": "pane id writes are proven safe",
+    "facts_supplied": [
+      {
+        "fact_id": "0c6425419db7726f",
+        "excerpt": "dump-screen accepts --pane-id terminal_N",
+        "text": "zellij dump-screen accepts a pane id"
+      }
+    ],
+    "excerpt_count": 1
+  }
+]
