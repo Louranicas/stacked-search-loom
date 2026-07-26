@@ -97,8 +97,33 @@ owns the id→fact map. An agent that returns an unknown id fails the run closed
 - **Offline mode (`--offline`) is the reproducible runner.** Replays `fixtures/`; no network. Because
   `fact_id` is content-addressed, an offline rerun must reproduce **byte-identical `evidence_sha256`**.
   That equality is the reproducibility test — a real falsifier, not a claim.
-- `evidence_sha256` = sha256 over `fact_id`s sorted lexicographically (order-independent, so agent
-  scheduling jitter cannot change it).
+- **`evidence_sha256` = sha256 over `canonicalJson(facts.map(factCore))` with facts ordered by
+  `fact_id`; full 64-hex, never truncated.** Order-independent, so agent scheduling jitter cannot
+  change it.
+  - `factCore` = `{fact_id, text, source_url, excerpt, content_sha256, trust_tier}` — every stable
+    field, excluding volatile `fetched_at` (the AC-5 carve-out).
+  - **SUPERSEDED (Zen F4, ruled SSL2-R4):** this was originally "sha256 over `fact_id`s sorted
+    lexicographically". That was wrong. `fact_id` is a **truncated 16-hex prefix**, so hashing ids
+    alone means the root does not bind the evidence: mutate an excerpt while holding the id, or
+    collide two facts on 16 chars, and the root stays UNCHANGED — certifying content it never
+    covered. The root must hash the fact CORES.
+  - `fact_id` collision with a differing core is a **hard fail**, never a silent dedup. Only a
+    byte-identical canonical core is an idempotent re-add.
+  - **Canonicalisation is load-bearing.** Keys sorted at every depth, no insignificant whitespace,
+    `undefined`/`NaN` refused (`JSON.stringify` drops or corrupts both). Array order is semantic and
+    preserved; only OBJECT keys are sorted.
+  - **The excerpt is normalised before hashing**, not raw. Raw bytes would make a benign HTML reflow
+    flip a re-fetch from idempotent to hard collision, and would make the root depend on which
+    variant arrived first — destroying order-independence. The verbatim excerpt is still retained in
+    the ledger; a *material* excerpt change still moves the root.
+  - ⚠️ **OPEN CONFLICT (S1010921, blocking AC-5 end-to-end):** `canonicalJson` is currently
+    implemented **twice** (`lib/facts.mjs` and `lib/receipt.mjs`) and the two **disagree** on
+    integer-like keys — `{10:'a',2:'b'}` serialises as `{"10":"a","2":"b"}` in one and
+    `{"2":"b","10":"a"}` in the other. Each is internally stable (V8 normalises integer-like key
+    order), so both module suites pass while the two hashes are computed under different rules.
+    Resolution required: ONE canonical implementation as SSOT, imported by both, plus a standing
+    cross-seam conformance check. Until then `evidence_sha256` and the receipt core hash are not
+    known to agree.
 
 ---
 
