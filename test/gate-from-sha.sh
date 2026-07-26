@@ -24,12 +24,18 @@ echo "--------------------------------------------------------------------------
 
 # Every lib module must have a declared covering suite. An untracked suite is now a HARD FAIL
 # rather than a silently smaller number.
+# bin/ IS WALKED TOO. It was not, so `bin/ssl2-run.mjs` — the file `just run-offline` and
+# `just stack-demo` actually invoke — sat outside every standard this gate enforces and shipped with
+# zero tests. The hole was one layer out from the defect the CLI was written to fix: lib/run.mjs existed
+# and nothing called it; then the CLI was called and nothing tested it. A directory the gate never walks
+# cannot be held to any floor, so "which directories count" is itself part of the standard.
 missing=0
-for m in "$WORK"/lib/*.mjs; do
+for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
   [ -e "$m" ] || continue
+  d="$(basename "$(dirname "$m")")"
   b="$(basename "$m" .mjs)"
-  if [ ! -f "$WORK/test/$b.test.mjs" ] && ! /usr/bin/grep -q "lib/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null; then
-    echo "  MISSING SUITE: lib/$b.mjs has no test/$b.test.mjs and is not declared in docs/TEST_MAP.md"
+  if [ ! -f "$WORK/test/$b.test.mjs" ] && ! /usr/bin/grep -q "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null; then
+    echo "  MISSING SUITE: $d/$b.mjs has no test/$b.test.mjs and is not declared in docs/TEST_MAP.md"
     missing=$((missing + 1))
   fi
 done
@@ -122,8 +128,9 @@ echo "--------------------------------------------------------------------------
 echo "T50 FLOOR — per-module test count (>= $MIN) + TEST_MAP declaration check"
 below=0
 drift=0
-for m in "$WORK"/lib/*.mjs; do
+for m in "$WORK"/lib/*.mjs "$WORK"/bin/*.mjs; do
   [ -e "$m" ] || continue
+  d="$(basename "$(dirname "$m")")"
   b="$(basename "$m" .mjs)"
   suite="$WORK/test/$b.test.mjs"
   if [ ! -f "$suite" ]; then
@@ -134,25 +141,25 @@ for m in "$WORK"/lib/*.mjs; do
     # then take the first test/... token on it. Plain fixed-string match on the module path, so no
     # regex escaping is involved (my first attempt mangled backticks through a heredoc and silently
     # resolved nothing — which then FAILED the gate closed, correctly, but for the wrong reason).
-    declared="$(/usr/bin/grep -F "lib/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null \
+    declared="$(/usr/bin/grep -F "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null \
       | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
     [ -n "$declared" ] && suite="$WORK/$declared"
   fi
   if [ ! -f "$suite" ]; then
-    echo "  lib/$b.mjs -> NO RESOLVABLE SUITE — cannot be held to the floor"
+    echo "  $d/$b.mjs -> NO RESOLVABLE SUITE — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
   sout="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${suite#"$WORK"/}" 2>&1)"
   sn="$(printf '%s' "$sout" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
   if [ -z "$sn" ]; then
-    echo "  lib/$b.mjs -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
+    echo "  $d/$b.mjs -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
     below=$((below + 1)); continue
   fi
   if [ "$sn" -lt "$MIN" ]; then
-    echo "  lib/$b.mjs -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
+    echo "  $d/$b.mjs -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
     below=$((below + 1))
   else
-    printf '  %-22s -> %-26s %s tests\n' "lib/$b.mjs" "$(basename "$suite")" "$sn"
+    printf '  %-22s -> %-26s %s tests\n' "$d/$b.mjs" "$(basename "$suite")" "$sn"
   fi
   # ── DECLARED COUNT MUST EQUAL THE MEASURED COUNT ────────────────────────────────────────────────
   # docs/TEST_MAP.md carries a test count per module and NOTHING CHECKED IT. Three rows had drifted
@@ -160,19 +167,19 @@ for m in "$WORK"/lib/*.mjs; do
   # it. That is the same defect as declaring a verifypoint of 793 against a gate of 796 (R25(1)): a
   # number typed once and never re-derived. An unchecked declaration is decoration, and decoration in a
   # document whose job is coverage reads as coverage. So the map is now held to the suite it describes.
-  row="$(/usr/bin/grep -F "lib/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null | head -1)"
+  row="$(/usr/bin/grep -F "$d/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null | head -1)"
   if [ -z "$row" ]; then
-    echo "      TEST_MAP: no row for lib/$b.mjs — a module absent from the map is undeclared coverage"
+    echo "      TEST_MAP: no row for $d/$b.mjs — a module absent from the map is undeclared coverage"
     drift=$((drift + 1))
   else
     dn="$(printf '%s' "$row" | awk -F'|' '{gsub(/[^0-9]/,"",$4); print $4}')"
     if [ -z "$dn" ]; then
       # Fail CLOSED: a row whose count field is not a plain integer cannot be compared, and treating
       # "unparseable" as "fine" is how a check becomes advisory.
-      echo "      TEST_MAP: row for lib/$b.mjs has no parseable count — cannot be held to its declaration"
+      echo "      TEST_MAP: row for $d/$b.mjs has no parseable count — cannot be held to its declaration"
       drift=$((drift + 1))
     elif [ "$dn" -ne "$sn" ]; then
-      echo "      TEST_MAP DRIFT: lib/$b.mjs declares $dn tests, $(basename "$suite") reports $sn"
+      echo "      TEST_MAP DRIFT: $d/$b.mjs declares $dn tests, $(basename "$suite") reports $sn"
       drift=$((drift + 1))
     fi
   fi

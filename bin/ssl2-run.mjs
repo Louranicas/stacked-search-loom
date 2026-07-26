@@ -85,6 +85,24 @@ const SEATS = {
   independent_auditor: FIXTURE_JUDGES.alwaysSupport,
 }
 
+/**
+ * The AC-7 negative control, shared by EVERY command so the two front doors cannot drift apart.
+ *
+ * The plant must be GENUINELY irrelevant to the fact it cites. An earlier version was
+ * 'pane id writes are proven safe', which shares the token "pane" with the zellij fact — so
+ * tokenOverlap SUPPORTED it, the plant was admitted, the control FAILED, and the run correctly went
+ * `refused`. A miscalibrated control is indistinguishable from a broken gate, which is exactly why the
+ * run refused rather than shrugging. No token of four or more characters is shared with any excerpt.
+ *
+ * WHY IT IS NOW SHARED. It was inline in `offline` only, so BOTH stack-demo legs ran with no control —
+ * and once an absent control became a gate (R26(c)), the demo reported `partial` on both legs and the
+ * downstream ALSO inherited the anti-laundering cap from its partial upstream. That makes `partial`
+ * useless as a signal here: a reader cannot tell whether it is about provenance (what the demo exists
+ * to show) or about a control nobody asked for. The demo must model the sanctioned path, for the same
+ * reason the test fixture's default does.
+ */
+const CONTROL = { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' }
+
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)
   return i !== -1 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : fallback
@@ -124,8 +142,19 @@ async function cmdOffline(out, id) {
   // rather than the contract being changed: stack-demo passes runs/stack-demo-upstream and my first
   // version treated it as a parent, NESTING a timestamped run inside it. The recipe was written before
   // the runner existed and had to guess the interface; the runner is the newer thing, so it adapts.
-  const explicitId = id || (out !== 'runs' ? basename(out) : null)
-  const parent = explicitId && out !== 'runs' ? dirname(out) : out
+  // `--out` + `--id` USED TO WRITE OUTSIDE `--out`. The rule was `parent = dirname(out)` whenever an id
+  // resolved, so `--out DIR --id x` put the run at `dirname(DIR)/x` — a sibling of the directory the
+  // caller nominated. I hit this earlier in the session (`--out .../z28 --id strict-1` landed in
+  // `.../strict-1`), read the path, and moved on; the front-door suite is what turned it into a failure.
+  // Not a traversal (the runner's containment check is relative to the parent it is given), but a caller
+  // who says `--out DIR` and finds nothing in DIR has been silently disobeyed.
+  //
+  // Now the two flags have disjoint meanings and neither escapes:
+  //   --id given            → `--out` is the PARENT, run at out/id
+  //   --id absent, --out X  → `--out` IS the run dir (the justfile's documented contract), parent dirname(X)
+  //   neither               → parent `runs`, id generated
+  const explicitId = id ?? (out !== 'runs' ? basename(out) : null)
+  const parent = id ? out : (out !== 'runs' ? dirname(out) : out)
   const fromRun = arg('from-run', null)
   const res = await runMission({
     mission: arg('mission', 'pane addressing and resource requests'),
@@ -133,12 +162,7 @@ async function cmdOffline(out, id) {
     fetchImpl: offlineFetch(FIXTURES),
     seats: SEATS,
     plan: PLAN,
-    // The plant must be GENUINELY irrelevant to the fact it cites. My first version was
-    // 'pane id writes are proven safe', which shares the token "pane" with the zellij fact — so
-    // tokenOverlap SUPPORTED it, the plant was admitted, the control FAILED, and the run correctly went
-    // `refused`. A miscalibrated control is indistinguishable from a broken gate, which is exactly why
-    // the run refused rather than shrugging. No token of four or more characters is shared here.
-    negativeControl: { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' },
+    negativeControl: CONTROL,
     outDir: parent,
     offline: true,
     ...(explicitId ? { runId: explicitId } : {}),
@@ -156,6 +180,7 @@ async function cmdStackDemo(out) {
     fetchImpl: offlineFetch(FIXTURES),
     seats: SEATS,
     plan: PLAN,
+    negativeControl: CONTROL,
     outDir: out,
     offline: true,
     runId: 'stack-demo-upstream',
@@ -168,6 +193,7 @@ async function cmdStackDemo(out) {
     fetchImpl: offlineFetch(FIXTURES),
     seats: SEATS,
     plan: PLAN,
+    negativeControl: CONTROL,
     outDir: out,
     offline: true,
     runId: 'stack-demo-downstream',

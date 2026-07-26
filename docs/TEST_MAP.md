@@ -15,6 +15,7 @@ which is the staleness class this whole sprint has been chasing.
 | `lib/receipt.mjs` | `test/receipt.test.mjs` | 123 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST |
 | `lib/schemas.mjs` | `test/schemas.test.mjs` | 114 | stage contracts + AC-7 negative-control contract; shared with `validate.mjs` |
 | `lib/validate.mjs` | `test/schemas.test.mjs` | *(same 114)* | **No 1:1 suite by design.** Groups A + A15b–e test the validator directly; it exists only to enforce the schemas, so contract and enforcer are tested together against one payload corpus. Splitting would duplicate every fixture. |
+| `bin/ssl2-run.mjs` | `test/frontdoor.test.mjs` | 86 | **THE FRONT DOOR.** What `just run-offline` / `just stack-demo` actually invoke, spawned as a real subprocess + structural invariants over every `runMission` call site. Was untested: the T50 walk covered `lib/` only, so the one file a user runs was held to nothing |
 | `lib/stack.mjs` | `test/stack.test.mjs` | 160 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
 | `lib/relevance.mjs` | `test/relevance.test.mjs` | 93 | AC-7 runtime relevance gate, 2-of-3 consensus, injected judges |
 | `lib/run.mjs` | `test/run.test.mjs` | 102 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it |
