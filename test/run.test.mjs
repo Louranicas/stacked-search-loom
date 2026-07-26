@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, mkdi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES, factsBudgetShortfalls, jsonlBudgetShortfalls, FACTS_REGISTER, VOID_REGISTER } from '../lib/run.mjs'
+import { runMission, offlineFetch, assertGateCoverage, RUNNER_GATES, LANE_BREAKER_THRESHOLD, RUN_STAGES, MAX_FETCH_BODY_BYTES, jsonlBudgetShortfalls, FACTS_REGISTER, VOID_REGISTER } from '../lib/run.mjs'
 import { FIXTURE_JUDGES } from '../lib/relevance.mjs'
 import { KNOWN_GATES, verifyReceipt } from '../lib/receipt.mjs'
 import { OUTCOMES } from '../lib/schemas.mjs'
@@ -834,43 +834,59 @@ test('cmd2-001f the budget is a frozen constant, not environment-tunable (R8.5)'
 // door and not hanging it is the defect zen.28 records at run.mjs:359 — so the wiring gets its own
 // assertion rather than being assumed from the predicate's existence.
 
-test('HX1a a stackable run yields NO shortfall', () => {
-  assert.deepEqual(factsBudgetShortfalls(10, 1024), [])
+// These six were written against `factsBudgetShortfalls`, a numeric façade that production never
+// called — DEAD CODE kept alive solely by this suite, which also meant six tests inflating the declared
+// count while exercising a shim. Retargeted onto the function the runner actually calls. Records are
+// built for real rather than passing synthetic counts; that is the honest cost of testing the live path.
+
+/** `n` minimal records — enough to cross a COUNT budget without allocating a large string. */
+const rows = (n) => Array.from({ length: n }, (_, i) => ({ i }))
+/** Records totalling just over `bytes`, each well under LINE_BYTES so only the TOTAL budget trips. */
+const rowsOfBytes = (bytes) => {
+  const chunk = 32 * 1024
+  return Array.from({ length: Math.ceil(bytes / chunk) + 1 }, () => ({ p: 'x'.repeat(chunk) }))
+}
+
+test('HX1a a stackable register yields NO shortfall', () => {
+  assert.deepEqual(jsonlBudgetShortfalls(FACTS_REGISTER, rows(10)), [])
 })
 
 test('HX1b the record budget is a CEILING, not a limit that trips at it', () => {
   // Exactly at budget must pass: stack.mjs refuses on `>`, so tripping on `>=` here would make the
   // writer refuse a file the reader would have accepted — an over-strict guard, the mirror defect.
-  assert.deepEqual(factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS, 1024), [])
-  assert.deepEqual(factsBudgetShortfalls(1, PARSE_BUDGETS.FACTS_BYTES), [])
+  assert.deepEqual(jsonlBudgetShortfalls(FACTS_REGISTER, rows(PARSE_BUDGETS.MAX_FACTS)), [])
 })
 
 test('HX1c one record over the budget is censused, naming the count', () => {
-  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, 1024)
+  const s = jsonlBudgetShortfalls(FACTS_REGISTER, rows(PARSE_BUDGETS.MAX_FACTS + 1))
   assert.equal(s.length, 1)
   assert.equal(s[0].stage, 'seal')
   assert.match(s[0].detail, new RegExp(`${PARSE_BUDGETS.MAX_FACTS + 1} records`))
   assert.match(s[0].detail, /unstackable by its own loom/)
 })
 
-test('HX1d one byte over the budget is censused, naming the size', () => {
-  const s = factsBudgetShortfalls(1, PARSE_BUDGETS.FACTS_BYTES + 1)
-  assert.equal(s.length, 1)
-  assert.match(s[0].detail, new RegExp(`${PARSE_BUDGETS.FACTS_BYTES + 1} bytes`))
+test('HX1d the TOTAL byte budget is censused, naming the size', () => {
+  // Driven on the VOID register (8 MiB) rather than facts (32 MiB): same code path, different key, and
+  // the key binding is asserted by HX5b. Stated because it is a real coverage boundary, not an implied one.
+  const s = jsonlBudgetShortfalls(VOID_REGISTER, rowsOfBytes(PARSE_BUDGETS.VOID_BYTES))
+  assert.equal(s.length, 1, JSON.stringify(s.map((x) => x.detail.slice(0, 60))))
+  assert.match(s[0].detail, new RegExp(`over the ${PARSE_BUDGETS.VOID_BYTES}-byte`))
 })
 
-test('HX1e both breaches are reported SEPARATELY, not collapsed into one', () => {
+test('HX1e two breaches are reported SEPARATELY, not collapsed into one', () => {
   // Two different budgets are two different facts about the run; an auditor reading one entry would
   // not learn the other was also breached.
-  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, PARSE_BUDGETS.FACTS_BYTES + 1)
-  assert.equal(s.length, 2)
+  const over = rows(PARSE_BUDGETS.MAX_VOIDS + 1)
+  over[0] = { p: 'x'.repeat(PARSE_BUDGETS.LINE_BYTES + 10) }
+  const s = jsonlBudgetShortfalls(VOID_REGISTER, over)
+  assert.equal(s.length, 2, s.map((x) => x.detail.slice(0, 50)).join(' | '))
 })
 
 test('HX1f a shortfall lands on `stage_failures`, so `ok` becomes unreachable via the chokepoint', () => {
   // The remedy shape matters: not a throw (principle 1 — no outcome bypasses sealReceipt) and not a
   // truncation (truncating evidence to fit a budget turns a size limit into a false accusation).
   // `stage_failures` is in OK_REQUIRES, so a non-empty census cannot produce `ok`.
-  const s = factsBudgetShortfalls(PARSE_BUDGETS.MAX_FACTS + 1, 1)
+  const s = jsonlBudgetShortfalls(FACTS_REGISTER, rows(PARSE_BUDGETS.MAX_FACTS + 1))
   assert.ok(RUNNER_GATES.includes('stage_failures'), 'the gate used must be one the runner declares')
   assert.equal(s[0].stage, 'seal')
 })
@@ -937,12 +953,19 @@ test('HX5e a healthy register of both kinds yields nothing', () => {
   assert.deepEqual(jsonlBudgetShortfalls(VOID_REGISTER, []), [])
 })
 
-test('HX5f the numeric façade and the record form share ONE implementation', () => {
-  // Two functions applying the same budgets by two code paths is the defect this family IS. The façade
-  // must agree with the general form on identical input.
-  const rows = Array.from({ length: 3 }, (_, i) => ({ i }))
-  const bytes = Buffer.byteLength(rows.map((r) => JSON.stringify(r)).join('\n'), 'utf8') + 1
-  assert.deepEqual(factsBudgetShortfalls(rows.length, bytes), jsonlBudgetShortfalls(FACTS_REGISTER, rows))
+test('HX5f no DEAD export survives in the budget surface', () => {
+  // This slot held a test asserting that a numeric façade agreed with the general form. The façade had
+  // no production caller at all — dead code whose only reason to exist was that six tests referenced it,
+  // and whose presence forced a dead `worstLine < 0` branch into the live function. Both are gone.
+  // Asserting the property instead of the instance: every budget symbol this module exports must be
+  // reachable from the runner, not merely from this suite.
+  const SRC = readFileSync(new URL('../lib/run.mjs', import.meta.url), 'utf8')
+  const CODE = SRC.split('\n').filter((l) => !l.trimStart().startsWith('*') && !l.trimStart().startsWith('//')).join('\n')
+  assert.equal(/factsBudgetShortfalls/.test(CODE), false, 'the dead façade must not come back')
+  for (const sym of ['jsonlBudgetShortfalls', 'FACTS_REGISTER', 'VOID_REGISTER']) {
+    const uses = CODE.split(sym).length - 1
+    assert.ok(uses >= 2, `${sym} is exported but never used by the runner — that is dead code`)
+  }
 })
 
 test('HX5g BOTH registers are wired into the seal path, before sealReceipt', () => {
