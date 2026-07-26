@@ -12,7 +12,7 @@ which is the staleness class this whole sprint has been chasing.
 | module | covering suite | tests | notes |
 |---|---|---|---|
 | `lib/facts.mjs` | `test/facts.test.mjs` | 135 | runner-owned ledger, F4 content-binding root, forgery gate |
-| `lib/receipt.mjs` | `test/receipt.test.mjs` | 123 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST |
+| `lib/receipt.mjs` | `test/receipt.test.mjs` | 129 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST, HX-2 receipt-budget parity with `stack.mjs` |
 | `lib/schemas.mjs` | `test/schemas.test.mjs` | 114 | stage contracts + AC-7 negative-control contract; shared with `validate.mjs` |
 | `lib/validate.mjs` | `test/schemas.test.mjs` | *(same 114)* | **No 1:1 suite by design.** Groups A + A15b–e test the validator directly; it exists only to enforce the schemas, so contract and enforcer are tested together against one payload corpus. Splitting would duplicate every fixture. |
 | `bin/ssl2-run.mjs` | `test/frontdoor.test.mjs` | 154 | **THE FRONT DOOR.** What `just run-offline` / `just stack-demo` actually invoke, spawned as a real subprocess + structural invariants over every `runMission` call site. Was untested: the T50 walk covered `lib/` only, so the one file a user runs was held to nothing |

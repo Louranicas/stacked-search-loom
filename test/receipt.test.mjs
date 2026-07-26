@@ -55,7 +55,8 @@ import {
   verifyReceipt,
   writeReceipt,
 } from '../lib/receipt.mjs'
-import { OUTCOMES } from '../lib/schemas.mjs'
+import { OUTCOMES, RECEIPT_BYTES } from '../lib/schemas.mjs'
+import { PARSE_BUDGETS, readRunDir } from '../lib/stack.mjs'
 
 // ---------------------------------------------------------------------------
 // harness
@@ -1331,6 +1332,73 @@ test('F5d a LAUNDERED receipt (outcome forced to ok, re-hashed) is still REFUSED
   const v = verifyReceipt(dir)
   assert.equal(v.ok, false, 'a laundered outcome must be caught')
   assert.match(v.reason, /outcome_not_derived_from_gates/)
+})
+
+// ═══ HX-2 — THE RECEIPT BUDGET IS ONE RULE ACROSS BOTH DOORS ════════════════════════════════════
+//
+// `stack.mjs:readRunDir` refused an over-budget receipt (E_BUDGET_EXCEEDED) while this module's
+// `verifyReceipt` read the same file with an unbounded readFileSync and returned ok:true. Proven with a
+// 2 MB receipt before the fix: STACKING REFUSED IT AND THE VERIFIER BLESSED IT. HD-1 one layer up —
+// parity is only real when both doors read the SAME constant, so the constant moved to schemas.mjs.
+
+/** A receipt inflated OUTSIDE the hashed core: the hash claim stays valid, only the file grows. */
+function oversizeReceipt(bytes) {
+  const dir = scratch()
+  writeReceipt(dir, sealReceipt({ mission: 'm', gates: { fabricated: [] } }, envelopeFixture(), {}))
+  const p = join(dir, 'receipt.json')
+  const t = JSON.parse(readFileSync(p, 'utf8'))
+  t.padding_note = 'x'.repeat(bytes)
+  writeFileSync(p, JSON.stringify(t))
+  return dir
+}
+
+test('HX2a an over-budget receipt is REFUSED instead of read unbounded', () => {
+  const v = verifyReceipt(oversizeReceipt(2 * 1024 * 1024))
+  assert.equal(v.ok, false)
+  assert.match(v.reason, /oversize: \d+ bytes exceeds the \d+-byte receipt budget/)
+})
+
+test('HX2b the refusal is marked UNVERIFIABLE — "too big to check" is not "the hash failed"', () => {
+  // CMD3 fixed this exact conflation in their own harness this sprint (A3: UNRUNNABLE counted as red).
+  // A consumer reading .ok still fails closed; an auditor can tell a refusal from a verdict.
+  const v = verifyReceipt(oversizeReceipt(2 * 1024 * 1024))
+  assert.equal(v.unverifiable, true)
+  assert.equal(v.expected, null, 'no hash claim may be reported for a file that was never read')
+  assert.equal(v.got, null)
+})
+
+test('HX2c BOTH DOORS now agree on the same artifact (the defect was the disagreement)', () => {
+  const dir = oversizeReceipt(2 * 1024 * 1024)
+  assert.equal(verifyReceipt(dir).ok, false)
+  assert.equal(readRunDir(dir).error, 'E_BUDGET_EXCEEDED',
+    'if these two ever diverge again, an artifact the loom refuses to stack is being called verified')
+})
+
+test('HX2d a NORMAL receipt still verifies — the bound must not over-refuse', () => {
+  // The mirror every fix in this hunt carries: an over-strict guard is a different defect, same face.
+  const dir = scratch()
+  writeReceipt(dir, sealReceipt({ mission: 'm', gates: { fabricated: [] } }, envelopeFixture(), {}))
+  const v = verifyReceipt(dir)
+  assert.equal(v.ok, true, v.reason)
+  assert.equal(v.unverifiable, undefined, 'a receipt within budget carries no refusal marker')
+})
+
+test('HX2e an ABSENT receipt still reports unreadable:ENOENT, not oversize', () => {
+  // The bound added a statSync BEFORE the read, so ENOENT now originates there. Distinguishing absent
+  // from unreadable is load-bearing elsewhere in the codebase (readWithinBudget says so explicitly);
+  // a fix that silently reclassified missing files would be a regression nobody was looking for.
+  const v = verifyReceipt(join(scratch(), 'nope'))
+  assert.equal(v.ok, false)
+  assert.match(v.reason, /unreadable:ENOENT/)
+  assert.equal(v.unverifiable, undefined)
+})
+
+test('HX2f the two doors read ONE constant, not two copies that agree today', () => {
+  // The parity assertion itself. A duplicated budget is not one rule — it is two rules that drift the
+  // first time one is edited, which is precisely how this defect existed at all.
+  assert.equal(PARSE_BUDGETS.RECEIPT_BYTES, RECEIPT_BYTES)
+  assert.equal(typeof RECEIPT_BYTES, 'number')
+  assert.ok(RECEIPT_BYTES > 0)
 })
 
 for (const [name, fn] of TESTS) {
