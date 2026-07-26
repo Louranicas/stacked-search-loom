@@ -45,11 +45,12 @@
     "outcome_reason": "ok: every ok-blocking gate empty"
   },
   "envelope": {
-    "run_id": "20260726T113000Z-e2e-r24",
-    "started_at": "2026-07-26T10:53:44.444Z",
-    "finished_at": "2026-07-26T10:53:44.444Z",
+    "run_id": "20260726T114500Z-e2e-r24-final",
+    "started_at": "2026-07-26T10:56:17.967Z",
+    "finished_at": "2026-07-26T10:56:17.967Z",
     "offline": true,
-    "judge_requests": 9
+    "judge_requests": 9,
+    "ledger_result_file": "ledger-result.json"
   },
   "core_sha256": "de5eb779ca51705897209a5db8905810c2c3043936feb3a0f429e33a668cb1c1"
 }

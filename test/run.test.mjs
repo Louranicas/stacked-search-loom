@@ -491,6 +491,78 @@ await atest('K04 SUPPORTIVE vs REFUSING panels produce different gate censuses',
   assert.notEqual(s.receipt.core.gates.adjudicated || 0, f.receipt.core.gates.adjudicated || 0)
 })
 
+
+await atest('A02e F26-3: the RECEIPT points at the ledger record (R5/F26-3 tension resolved)', async () => {
+  // F26-3 asks for the fail-soft ledger result to be persisted IN THE RECEIPT; R5 forbids awaiting the
+  // POST before the run directory becomes visible. receipt.json is written BEFORE the rename and the POST
+  // happens AFTER, so both cannot hold literally. The receipt POINTS at the record: a reader is led
+  // straight to the value without inverting the ordering.
+  const r = await runMission(mission({ runId: 'A02e', ledgerUrl: 'http://127.0.0.1:1/runs' }))
+  const rec = JSON.parse(readFileSync(join(r.dir, 'receipt.json'), 'utf8'))
+  assert.equal(rec.envelope.ledger_result_file, 'ledger-result.json')
+  const sidecar = JSON.parse(readFileSync(join(r.dir, rec.envelope.ledger_result_file), 'utf8'))
+  assert.equal(sidecar.ledger, r.ledger, 'the pointer must resolve to the VERBATIM result')
+  assert.equal(rec.core.ledger, undefined, 'the hashed core must never carry a ledger value')
+  assert.equal(rec.core.ledger_result_file, undefined, 'not even the pointer belongs in the hashed core')
+})
+
+await atest('A02f the pointer is present even when the ledger was SKIPPED', async () => {
+  const r = await runMission(mission({ runId: 'A02f' }))
+  const rec = JSON.parse(readFileSync(join(r.dir, 'receipt.json'), 'utf8'))
+  assert.equal(rec.envelope.ledger_result_file, 'ledger-result.json')
+  assert.equal(JSON.parse(readFileSync(join(r.dir, 'ledger-result.json'), 'utf8')).ledger, 'skipped')
+})
+
+await atest('A02g CRITICAL-1 regression: an injected runId cannot escape outDir', async () => {
+  // The traversal was source-confirmed and reproduced in a sandbox: runId "../VICTIM" made rmSync delete
+  // OUTSIDE outDir. Every shape must be refused, and the containment check is the backstop for any shape
+  // the validator does not anticipate.
+  for (const bad of ['../escape', '..', '/etc', 'a/b', '.', '.tmp-x', '']) {
+    await assert.rejects(async () => runMission(mission({ runId: bad })),
+      (e) => /safe path segment|non-empty string|OUTSIDE outDir/.test(e.message),
+      `runId ${JSON.stringify(bad)} must be refused`)
+  }
+})
+
+await atest('A02h CRITICAL-1: a run directory is EVIDENCE — a colliding id refuses, never overwrites', async () => {
+  const out = scratch()
+  const first = await runMission(mission({ runId: 'collide', outDir: out }))
+  assert.ok(existsSync(join(first.dir, 'receipt.json')))
+  await assert.rejects(async () => runMission(mission({ runId: 'collide', outDir: out })), /already exists/)
+  assert.ok(existsSync(join(first.dir, 'receipt.json')), 'the FIRST run must still be intact')
+})
+
+await atest('A02i CRITICAL-2 regression: a FAILED negative control cannot yield ok', async () => {
+  const r = await runMission(mission({
+    runId: 'A02i', judges: SUPPORTIVE(),
+    negativeControl: { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' },
+  }))
+  assert.equal(r.receipt.core.negative_control.rejected, false, 'the control must actually fail here')
+  assert.notEqual(r.outcome, 'ok', 'a control proving the relevance gate is absent cannot report ok')
+  assert.ok((r.receipt.core.gates.refusals || 0) > 0, 'the failure must populate a gate, not just a field')
+})
+
+await atest('A02j CRITICAL-2: a PASSING control does not penalise the run', async () => {
+  const r = await runMission(mission({
+    runId: 'A02j', negativeControl: { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' },
+  }))
+  assert.equal(r.receipt.core.negative_control.rejected, true)
+  assert.equal(r.outcome, 'ok', 'a working gate must not be punished for working')
+})
+
+await atest('A02k CRITICAL-3 regression: the stack decision is recorded even when the upstream is REFUSED', async () => {
+  const dirty = await runMission(mission({
+    runId: 'A02k-up',
+    plan: [...PLAN, { url: U3, cluster: 'docs', claim: 'dead', excerpt: 'gone' }],
+  }))
+  assert.notEqual(dirty.outcome, 'ok')
+  const child = await runMission(mission({ runId: 'A02k-down', fromRun: dirty.dir }))
+  const d = child.receipt.core.stack_decision
+  assert.ok(d, 'a refused upstream must still leave a stack_decision')
+  assert.ok(d.refused || d.cap, 'it must say WHAT was refused or at what cap')
+  assert.notEqual(child.outcome, 'ok')
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`run.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
