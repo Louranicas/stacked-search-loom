@@ -111,9 +111,31 @@ test('worseOutcome picks the worse under the SSOT order', () => {
   assert.equal(C.worseOutcome('refused', 'partial'), 'refused')
   assert.equal(C.worseOutcome('ok', 'ok'), 'ok')
 })
-test('worseOutcome FAILS CLOSED on an unknown outcome (treated as worst, never ignored)', () => {
-  assert.equal(C.worseOutcome('typo', 'ok'), 'typo')
-  assert.equal(C.worseOutcome('ok', 'typo'), 'typo')
+test('worseOutcome FAILS CLOSED on an unknown outcome AND returns an in-enum value (F6)', () => {
+  // CORRECTED. This test previously asserted worseOutcome('typo','ok') === 'typo' — it PINNED THE
+  // BUG. An independent observer (F6) showed the return escaped the OUTCOMES enum entirely
+  // ('nonsense', undefined, null), while the docstring claimed fail-closed. Ranking an unknown as
+  // worst is necessary but NOT sufficient: the RETURNED value must itself be a valid outcome, or a
+  // downstream enum check receives garbage. My test asserted the necessary half and blessed the
+  // insufficient half.
+  for (const bad of ['typo', undefined, null, '', 0, {}]) {
+    const r = C.worseOutcome('ok', bad)
+    assert.equal(r, 'refused', `worseOutcome('ok', ${JSON.stringify(bad)}) must collapse to the worst DECLARED outcome`)
+    assert.ok(Object.prototype.hasOwnProperty.call(C.OUTCOME_SEVERITY, r), 'return must be IN the enum')
+  }
+  // and symmetrically
+  assert.equal(C.worseOutcome('typo', 'ok'), 'refused')
+})
+
+test('worseOutcome return is ALWAYS in the enum, for every pair drawn from it', async () => {
+  const { OUTCOMES } = await import('../lib/schemas.mjs')
+  for (const a of OUTCOMES) {
+    for (const b of OUTCOMES) {
+      const r = C.worseOutcome(a, b)
+      assert.ok(OUTCOMES.includes(r), `worseOutcome(${a},${b}) = ${r} escaped the enum`)
+      assert.equal(r, C.OUTCOME_SEVERITY[a] >= C.OUTCOME_SEVERITY[b] ? a : b)
+    }
+  }
 })
 
 // --- SEAM 3: excerpt normalisation (SSOT, feeds fact_id => AC-5) ---------------
