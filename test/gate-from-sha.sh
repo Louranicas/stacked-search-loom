@@ -46,6 +46,59 @@ done
 # become a place to park failures. The count of open defects is printed every run.
 EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs adverse-laundering.test.mjs adverse-binding.test.mjs adverse-ledger.test.mjs"
 
+# ── SSL2_TEST_MIN IS VALIDATED BEFORE ANY SUITE RUNS, AND AN INVALID VALUE REFUSES THE GATE ──────
+#
+# ZEN finding.39, CMD1-confirmed. This block used to sit AFTER the suite loop and, for every invalid
+# class, print a NOTE, fall back to the floor, and let the run EXIT 0. So
+# `SSL2_TEST_MIN=<400 digits>` executed the entire gate and reported PASS at floor 50 — a caller who
+# asked for a TIGHTER bar got a green run at the loosest one. R8.5 threshold-lowering family, in a new
+# guise: the silent downgrade was not in the threshold arithmetic, it was in the FALLBACK.
+#
+# THE COMMENT BELOW ALREADY STATED THE RIGHT RULE — "a threshold we cannot evaluate must never become a
+# threshold we do not enforce" — and the code did the opposite three lines later. Writing the rule is not
+# implementing it, and a NOTE is not a gate: an automated consumer reads the exit code, not the prose.
+#
+# Now: the three INVALID classes refuse with rc=3 before a single suite runs (fail fast, and never spend
+# a full gate run on a configuration that cannot be honoured). BELOW-FLOOR still CLAMPS UP, because that
+# is a caller asking for something looser than the binding standard and the standard simply wins — a
+# legitimate outcome, not an uninterpretable one. Unset means floor, as always.
+#
+# rc=3 is distinct from rc=1 (FAIL) and rc=2 (PASS-WITH-BLOCKERS) on purpose: a configuration refusal is
+# not a verdict about the commit at all, and collapsing it into either would misreport what happened.
+FLOOR=50
+CEILING=100000   # a per-module count above this is not a standard, it is a typo or an attack
+RAW="${SSL2_TEST_MIN:-$FLOOR}"
+RAW="${RAW#+}"
+refuse_config() {
+  echo "GATE: CONFIGURATION REFUSED — $1"
+  echo "      SSL2_TEST_MIN=${SSL2_TEST_MIN:-<unset>}"
+  echo "      A threshold that cannot be evaluated must never become a threshold that is not enforced."
+  echo "      Falling back to the floor and passing would report a GREEN gate at the LOOSEST bar to a"
+  echo "      caller who asked for a tighter one (Zen finding.39). No suites were run."
+  exit 3
+}
+case "$RAW" in
+  ''|*[!0-9]*) refuse_config "not a plain decimal" ;;
+esac
+# LENGTH-BOUNDED BEFORE ARITHMETIC (Zen b081432). The digit filter admitted values beyond Bash's
+# signed-64 range, so `$((10#$RAW))` SILENTLY OVERFLOWED — 99999999999999999999 became
+# 7766279631452241919 and only the ceiling check caught it. A grammar that can overflow is not a
+# grammar. 6 digits is far above any real per-module count.
+if [ "${#RAW}" -gt 6 ]; then
+  refuse_config "${#RAW} digits — beyond a representable threshold"
+fi
+RAW=$((10#$RAW))   # normalises 050 -> 50; safe now that RAW is digits-only AND length-bounded
+if [ "$RAW" -gt "$CEILING" ]; then
+  refuse_config "$RAW exceeds the sane ceiling $CEILING"
+fi
+if [ "$RAW" -lt "$FLOOR" ]; then
+  # NOT a refusal: the caller asked for something looser than the binding standard, so the standard wins.
+  echo "  NOTE: SSL2_TEST_MIN=$RAW is below the binding floor $FLOOR; CLAMPED UP (R8.5)."
+  MIN="$FLOOR"
+else
+  MIN="$RAW"
+fi
+
 total=0; failed=0; suites=0; expected_red=0; contradict=0; red_detail=""
 for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
   [ -e "$f" ] || continue
@@ -104,45 +157,6 @@ echo "--------------------------------------------------------------------------
 #
 # Floor is 50 and the environment may only RAISE it (R8.5) — the same clamp as the justfile, so the
 # two front doors cannot disagree about the standard they share.
-FLOOR=50
-CEILING=100000   # a per-module count above this is not a standard, it is a typo or an attack
-RAW="${SSL2_TEST_MIN:-$FLOOR}"
-# T50-huge-decimal-overflow (Zen dry-round). The digits-only `case` admitted values far beyond shell
-# integer range, and `[ "$sn" -lt "$RAW" ]` then behaved unpredictably instead of failing — so
-# SSL2_TEST_MIN=99999999999999999999 printed a colossal floor AND EXITED 0 while every module was
-# below it. An unrepresentable threshold silently disabled the check it was supposed to tighten.
-# Leading zeros ("050") were also passed through verbatim into arithmetic context.
-#
-# Now: strip a leading +, reject anything that is not a bounded plain decimal, and normalise leading
-# zeros. Out-of-range values fall back to the FLOOR rather than being honoured, because a threshold we
-# cannot evaluate must never become a threshold we do not enforce.
-RAW="${RAW#+}"
-case "$RAW" in
-  ''|*[!0-9]*)
-    echo "  NOTE: SSL2_TEST_MIN='${SSL2_TEST_MIN:-}' is not a plain decimal; using floor $FLOOR."
-    RAW="$FLOOR" ;;
-esac
-# LENGTH-BOUNDED BEFORE ARITHMETIC (Zen b081432). The digit filter admitted values beyond Bash's
-# signed-64 range, so `$((10#$RAW))` SILENTLY OVERFLOWED — SSL2_TEST_MIN=99999999999999999999 became
-# 7766279631452241919 and only the ceiling check caught it. The outcome was right by luck, not by parse.
-# A grammar that can overflow is not a grammar. 6 digits is far above any real per-module count.
-if [ "${#RAW}" -gt 6 ]; then
-  echo "  NOTE: SSL2_TEST_MIN='${SSL2_TEST_MIN:-}' has ${#RAW} digits — beyond a representable threshold; using floor $FLOOR."
-  RAW="$FLOOR"
-fi
-RAW=$((10#$RAW))   # normalises 050 -> 50; safe now that RAW is digits-only AND length-bounded
-if [ "$RAW" -gt "$CEILING" ]; then
-  echo "  NOTE: SSL2_TEST_MIN=$RAW exceeds the sane ceiling $CEILING — unrepresentable thresholds"
-  echo "        silently disable the check they claim to tighten. Using floor $FLOOR."
-  RAW="$FLOOR"
-fi
-if [ "$RAW" -lt "$FLOOR" ]; then
-  echo "  NOTE: SSL2_TEST_MIN=$RAW is below the binding floor $FLOOR; CLAMPED UP (R8.5)."
-  MIN="$FLOOR"
-else
-  MIN="$RAW"
-fi
-
 echo "--------------------------------------------------------------------------"
 echo "T50 FLOOR — per-module test count (>= $MIN) + TEST_MAP declaration check"
 below=0
