@@ -141,6 +141,14 @@ test:
 # Order: check -> test -> per-module test-count standard (>= 50). Read-only, offline.
 # NEVER invokes `run` (no network, no billed agents, no service writes).
 
+# THE BINDING GATE — delegates to test/gate-from-sha.sh.
+#
+# T19: this recipe predated gate-from-sha.sh and duplicated its logic, so the convenience front door
+# and the ratified gate could disagree about what "green" means — and the local one gated the WORKING
+# TREE, the exact proxy the sha-gate exists to remove. A second gate is a second seam.
+gate-sha *ARGS:
+    @cd "{{ root }}" && ./test/gate-from-sha.sh {{ ARGS }}
+
 # THE PRE-REVIEW COMMAND — the repo's full quality bar in one command.
 gate:
     #!/usr/bin/env bash

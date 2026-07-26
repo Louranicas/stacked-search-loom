@@ -282,7 +282,28 @@ test('B03 EXHAUSTIVE SWEEP: reason is always a non-empty string (AC-4 "with a po
   }
 })
 
+test('B04a THE GATE->OUTCOME TABLE IS PINNED TO LITERALS (anti-tautology, observer T18)', () => {
+  // B04 below reduces its expectation over GATE_OUTCOME and OUTCOME_SEVERITY — the EXACT two tables
+  // finalOutcome reads. It therefore cannot detect a wrong severity MAPPING, only an inconsistent
+  // application of whatever mapping exists. Observer 1 proved it: mutating
+  // GATE_OUTCOME.fabricated 'partial'->'degraded' left B04 PASSING (it was killed only by other,
+  // behavioural tests). The mapping itself needs a literal pin, so a change to it must break a test.
+  assert.deepEqual({ ...GATE_OUTCOME }, {
+    stage_failures: 'partial',
+    fabricated: 'partial',
+    unreachable: 'degraded',
+    lane_breakers: 'partial',
+    refusals: 'refused',
+    adjudicated: 'ok',
+  }, 'a gate->outcome mapping changed — was that deliberate?')
+  assert.deepEqual({ ...OUTCOME_SEVERITY }, { ok: 0, degraded: 1, partial: 2, refused: 3 })
+  assert.equal(UNKNOWN_GATE_OUTCOME, 'partial', 'the fail-closed default for an unknown gate changed')
+})
+
 test('B04 EXHAUSTIVE SWEEP: the returned outcome equals the most severe triggered gate outcome', () => {
+  // Retained as a CONSISTENCY sweep: it proves finalOutcome applies its tables uniformly across all
+  // 2^n subsets. B04a above supplies the independent pin for WHAT those tables say, which is the half
+  // this sweep structurally cannot check.
   for (const subset of powerSet([...KNOWN_GATES])) {
     const r = finalOutcome(gatesWith(subset))
     const expected = subset.reduce(
@@ -326,6 +347,10 @@ test('B09 STRUCTURAL: GATE_OUTCOME maps every known gate into the closed OUTCOME
     assert.ok(OUTCOMES.includes(GATE_OUTCOME[key]), `${key} maps outside OUTCOMES`)
     assert.ok(GATE_OUTCOME[key] in OUTCOME_SEVERITY, `${key} maps outside OUTCOME_SEVERITY`)
   }
+  // Pinned to a LITERAL, not read from the constant: observer 1's survivor mutation M3 changed
+  // UNKNOWN_GATE_OUTCOME 'partial'->'degraded' and all 114 tests still passed, because every assertion
+  // about it derived its expectation from it. The SEVERITY of the fail-closed default was unpinned.
+  assert.equal(UNKNOWN_GATE_OUTCOME, 'partial')
   assert.ok(OUTCOMES.includes(UNKNOWN_GATE_OUTCOME))
 })
 
@@ -338,7 +363,7 @@ test('B10 STRUCTURAL: every OK_REQUIRES gate maps to a strictly non-ok outcome',
 test('B11 FAIL-CLOSED: an UNKNOWN non-empty gate key => not ok, named as unknown_gate', () => {
   const r = finalOutcome({ ...gatesWith([]), newly_invented_gate: ['boom'] })
   assert.notEqual(r.outcome, 'ok', 'a gate nobody registered must not be silently ignored')
-  assert.equal(r.outcome, UNKNOWN_GATE_OUTCOME)
+  assert.equal(r.outcome, 'partial', 'an unknown gate must map to partial — pinned, not derived')
   assert.match(r.reason, /unknown_gate:newly_invented_gate=1/)
 })
 
@@ -1289,6 +1314,49 @@ if (failures.length > 0) {
   for (const [name, err] of failures) console.error(`  ${name}: ${err && err.stack ? err.stack.split('\n').slice(0, 3).join('\n    ') : err}`)
   process.exit(1)
 }
+
+test('F5a OBSERVER F5: an HONEST strict receipt with partial coverage VERIFIES from disk', () => {
+  // sealReceipt used to persist finalOutcome's SEEDED census (every KNOWN_GATES key at 0), so the
+  // record of which gates were never computed was destroyed BY THE ACT OF SEALING. At rest every gate
+  // read as computed-and-clean, the verifier re-derived `ok`, and a receipt that had honestly sealed as
+  // `partial` FAILED ITS OWN VERIFIER — while the only way to make it verify was to tamper the outcome
+  // to `ok`. A verifier that punishes honesty and rewards laundering is as inverted as this codebase got.
+  const dir = scratch()
+  const sealed = sealReceipt({ mission: 'm', gates: { fabricated: [] } }, envelopeFixture(), { requireAllGates: true })
+  assert.notEqual(sealed.core.outcome, 'ok', 'partial coverage must not seal as ok')
+  writeReceipt(dir, sealed)
+  const v = verifyReceipt(dir)
+  assert.equal(v.ok, true, `an honest receipt must verify: ${v.reason}`)
+})
+
+test('F5b the persisted gate map contains ONLY the gates actually supplied', () => {
+  const sealed = sealReceipt({ mission: 'm', gates: { fabricated: [] } }, envelopeFixture())
+  assert.deepEqual(Object.keys(sealed.core.gates), ['fabricated'],
+    'an absent gate must stay absent at rest, or R16 s uncomputed-gate rule cannot reach the same verdict on both sides')
+})
+
+test('F5c a genuinely CLEAN full-coverage receipt still verifies as ok (no false positive)', () => {
+  const dir = scratch()
+  const clean = sealReceipt({ mission: 'm', gates: gatesWith([]) }, envelopeFixture())
+  assert.equal(clean.core.outcome, 'ok')
+  writeReceipt(dir, clean)
+  assert.equal(verifyReceipt(dir).ok, true)
+})
+
+test('F5d a LAUNDERED receipt (outcome forced to ok, re-hashed) is still REFUSED', () => {
+  // The other half of the inversion: fixing the honest case must not make the dishonest one pass.
+  const dir = scratch()
+  writeReceipt(dir, sealReceipt({ mission: 'm', gates: { fabricated: [] } }, envelopeFixture(), { requireAllGates: true }))
+  const p = join(dir, 'receipt.json')
+  const t = JSON.parse(readFileSync(p, 'utf8'))
+  t.core.outcome = 'ok'
+  t.core_sha256 = receiptHash({ core: t.core })
+  writeFileSync(p, JSON.stringify(t))
+  const v = verifyReceipt(dir)
+  assert.equal(v.ok, false, 'a laundered outcome must be caught')
+  assert.match(v.reason, /outcome_not_derived_from_gates/)
+})
+
 console.log(`SSL2-COUNT ${TESTS.length}`)
 console.log(`\nPASS — ${passed}/${TESTS.length} tests passed (lib/receipt.mjs).`)
 console.log('Scope: finalOutcome chokepoint (R2 two-class + exhaustive 2^6 sweep + structural OK_REQUIRES guard),')
