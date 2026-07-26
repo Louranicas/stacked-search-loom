@@ -367,7 +367,9 @@ test('B15 gateSize normalises every plausible gate representation', () => {
   assert.equal(gateSize(null), 0)
   assert.equal(gateSize(0), 0)
   assert.equal(gateSize(7), 7)
-  assert.equal(gateSize(-3), 0)
+  // F4: -3 previously collapsed to 0, i.e. "no failures". A NEGATIVE count is not an empty gate, it
+  // is a value this function cannot interpret — and the fail-closed rule exists for exactly that.
+  assert.equal(gateSize(-3), 1)
   assert.equal(gateSize(''), 0)
   assert.equal(gateSize('one failure'), 1)
   assert.equal(gateSize({}), 0)
@@ -379,10 +381,32 @@ test('B15 gateSize normalises every plausible gate representation', () => {
 })
 
 test('B16 gateSize FAILS CLOSED on an unreadable representation (counts as present)', () => {
-  assert.equal(gateSize(() => {}), 1)
-  assert.equal(gateSize(Symbol('gate')), 1)
+  // THIS TEST'S NAME AND ITS BODY WERE OPPOSITES. It is called "FAILS CLOSED ... counts as present"
+  // and it asserted `gateSize(NaN) === 0` — i.e. ABSENT. The name stated the invariant; the assertion
+  // pinned the violation, so the fail-open survived behind a test that read as though it guarded
+  // against it. That is a distinct and nastier shape than a tautology: not an assertion that cannot
+  // fail, but one that actively certifies the opposite of its stated purpose.
+  //
+  // Every value below is a representation gateSize cannot interpret, so every one must count as
+  // PRESENT and never unlock `ok`.
+  assert.equal(gateSize(NaN), 1, 'NaN is not a count of zero')
+  assert.equal(gateSize(Infinity), 1)
+  assert.equal(gateSize(-1), 1, 'a negative count is not an empty gate')
+  assert.equal(gateSize(0.5), 1, 'a fractional count is uninterpretable')
+  assert.equal(gateSize(() => []), 1, 'a function is not an empty gate')
+  assert.equal(gateSize(Symbol('s')), 1)
   assert.equal(gateSize(10n), 1)
-  assert.equal(gateSize(NaN), 0, 'NaN is not a positive count')
+  assert.equal(gateSize(new Date()), 1, 'a Date has 0 own keys but is not an empty gate')
+  assert.equal(gateSize(/re/), 1)
+  assert.equal(gateSize(new Error('boom')), 1)
+  assert.equal(gateSize(new Proxy({ a: 1 }, { ownKeys: () => [] })), 1, 'a proxy may LIE about its keys')
+  assert.equal(gateSize((function* () { yield 'pending' }())), 1, 'a generator holding a failure')
+  assert.equal(gateSize(new (class { #p = 1; m() { return this.#p } })()), 1, 'private fields are not own keys')
+  // and the genuinely-empty cases must still read as empty, or the fix would be useless
+  assert.equal(gateSize({}), 0)
+  assert.equal(gateSize([]), 0)
+  assert.equal(gateSize(0), 0)
+  assert.equal(gateSize(null), 0)
 })
 
 test('B17 a gate supplied as a COUNT behaves identically to the list it counts', () => {
