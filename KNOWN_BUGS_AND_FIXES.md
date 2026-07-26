@@ -82,6 +82,19 @@ vs verification door). HX-1 is the facts budget (read door vs write door). In al
 the one making the trust claim. Worth stating as a standing lens: **when a budget or rule exists, enumerate every
 door that touches the same artifact and check each one — parity is the bug class, not the individual gap.**
 
+### Window 4 (2026-07-27, deep-dive seat — `start loom v2 deep dive`: capacity/feature exercise, run-and-measure)
+
+| # | Surface | Bug (one line) | File:line | Verified by | Fix commit | Status |
+|---|---|---|---|---|---|---|
+| W4-GATE-SEAM | F | `just gate` stage 3 **reimplemented** the floor with a filename heuristic blind to `docs/TEST_MAP.md` — it false-FAILed gate-green `c8526dc` (`canonical`→`crosslane`, `validate`→`schemas` are declared rows the pattern can't see). T19's comment promised delegation; only `gate-sha` delivered it | `justfile` gate stage 3 (pre-fix) | **By execution both directions**: green tree → local `GATE: FAIL` while `gate-sha c8526dc` → PASS; after the fix, green tree → PASS at ephemeral snapshot `d36b99c`, and an untracked unmapped `lib/zzz.mjs` mutant → `UNDECLARED MODULE`, `missing-suites=1`, FAIL at `22c5fb2` | `<this commit>` | **FIXED by DELEGATION** — worktree (incl. untracked, the S1010921 512-test scar class) snapshotted via a temp index into an ephemeral commit and judged by `test/gate-from-sha.sh` itself. One gate, one parser, one floor. Side effect: the `SSL2_TEST_MIN` env channel is closed entirely |
+| W4-RUN-DOC | F | The `run` recipe printed `(0 only when receipt.outcome == "ok")` — a **false claim** about the exit contract it fronts; the runner's documented contract is 0 = run dir produced AND receipt verifies | `justfile` run recipe (pre-fix) | **By execution**: `--fail-control` seals `outcome: refused` with a VERIFYING receipt and exits 0, per `bin/ssl2-run.mjs:21-23` by design | `<this commit>` | **FIXED** · printout now states the real contract |
+
+**Raised, not taken (needs its own loop — do not silently absorb):**
+- **W4-FLAG-SWALLOW.** Mode-inapplicable flags are silently accepted: `offline --refused-upstream` runs a clean leg and exits 0 (`REFUSED_UPSTREAM` is read only in `cmdStackDemo`), `--fail-control` is ignored in `stack-demo`, a duplicate `--from-run` is first-wins-rest-dropped, and unknown flags pass without complaint (`arg()` is positional-scan). By the justfile's own doctrine ("a front door that reports success for a missing feature is the defect") this is real — but rejecting unknown/misplaced flags changes the front-door contract guarded by 154 `frontdoor` tests, so it needs a deliberate loop, not a drive-by patch.
+- **W4-FAN-IN.** Composition is **linear-path-only**: `fromRun` is a single string; multi-upstream evidence merge (diamond topology) is structurally unsupported. Measured live. A capability boundary for any geodesic-mesh architecture over receipts — a v3 design lead, not a bug.
+
+**Verified-clean sweeps (do not re-chase):** PARSE_BUDGETS parity census — facts/void/receipt all dual-door post-HX; `judge-requests.json` + `ledger-result.json` are write-only (zero read sites in `lib/`+`bin/`), so no read budget is owed (residual: unbounded disk growth only). Reproducibility: two offline runs → byte-identical `evidence_sha256 feeb81ca…`. Anti-laundering population theorem: 23 run dirs on disk, 8 composition edges, 4 taint-absorptions, **0 laundering violations**. Hostile probes: tampered receipt → verify FAIL; 70 KB line → refused (`E_BUDGET_EXCEEDED`); 50,001 records → refused. Workflow intake/guard selftest 12/12.
+
 ## FALSE POSITIVES (verified NOT bugs — do not re-chase)
 
 | # | Claim | Why it's not a bug | Verified by |

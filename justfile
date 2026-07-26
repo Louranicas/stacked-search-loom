@@ -23,13 +23,11 @@ node     := env_var_or_default("SSL2_NODE", "node")
 # BOTH run-offline and stack-demo reported SUCCESS having produced no run directory. stack-demo printed
 # "both legs completed" with nothing on disk. The presence of a FILE was taken as proof of a CAPABILITY.
 runner   := env_var_or_default("SSL2_RUNNER", "bin/ssl2-run.mjs")
-# R8.5 CLAMP (C1-2 compliance gap). This was a bare env_var_or_default, so SSL2_TEST_MIN=10 LOWERED
-# the binding >=50-tests-per-module standard from the environment — a threshold-lowering channel, and
-# exactly the anti-Goodhart hole the standard exists to close. The env may now only ever RAISE it.
-# just has no max(); the clamp is applied in the recipe that consumes it (see `gate`), which is the
-# only place it can be enforced.
-test_min_raw := env_var_or_default("SSL2_TEST_MIN", "50")
-test_min_floor := "50"
+# R8.5 (C1-2) HISTORY: SSL2_TEST_MIN once fed a LOCAL floor check in `gate`, clamped raise-only after
+# the env was shown to lower the binding standard. That local check false-FAILed green commits (it was
+# blind to docs/TEST_MAP.md, the R35 SSOT for what is held), so `gate` now delegates the floor to
+# test/gate-from-sha.sh — which closes the env channel entirely: the floor is the TEST_MAP declaration,
+# and no environment variable moves it in either direction.
 root     := justfile_directory()
 
 # List the front doors.
@@ -160,19 +158,6 @@ gate:
     # NO `set -e`: every stage must run and be reported, even after an earlier stage fails.
     cd "{{ root }}" || exit 1
     shopt -s nullglob
-    # R8.5 CLAMP (C1-2). Previously `min` took the env value verbatim and merely printed a NOTICE
-    # when it was below 50 — a warning is not a clamp, and SSL2_TEST_MIN=10 really did lower the
-    # binding standard. The env may now only ever RAISE the floor.
-    raw="{{ test_min_raw }}"
-    floor="{{ test_min_floor }}"
-    case "$raw" in (*[!0-9]*|'') raw="$floor" ;; esac
-    if [ "$raw" -lt "$floor" ]; then
-      echo "NOTE: SSL2_TEST_MIN=$raw is BELOW the binding floor of $floor and was CLAMPED UP (R8.5)."
-      echo "      The environment can raise this standard; it cannot lower it."
-      min="$floor"
-    else
-      min="$raw"
-    fi
     jf="{{ justfile() }}"
 
     echo "=============================================================="
@@ -192,50 +177,37 @@ gate:
 
     echo
     echo "=============================================================="
-    echo " SSL2 gate 3/3 — per-module test-count standard (>= $min)"
+    echo " SSL2 gate 3/3 — the BINDING floor, delegated (T19 made true)"
     echo "=============================================================="
-    # The module set is DERIVED from lib/*.mjs — never a hardcoded list that silently goes stale
-    # as peers add modules. A module's suite is test/<base>.test.mjs (or <base>-*, <base>_*, <base>.*).
-    mods=(lib/*.mjs)
-    short=0
-    if [ "${#mods[@]}" -eq 0 ]; then
-      echo "FAIL: no lib/*.mjs modules present — nothing to hold to the standard"
-      short=$((short + 1))
+    # This stage used to REIMPLEMENT the per-module floor with a filename heuristic. That heuristic
+    # was blind to docs/TEST_MAP.md — the R35 SSOT for what is held to the floor — so it false-FAILed
+    # a gate-green commit the moment a module's suite was declared under another name
+    # (lib/canonical.mjs -> crosslane.test.mjs; lib/validate.mjs -> schemas.test.mjs, both real rows).
+    # T19's comment promised delegation; only `gate-sha` delivered it. Now this stage delegates too:
+    # the working tree — INCLUDING untracked files, the S1010921 512-test scar class — is snapshotted
+    # into an EPHEMERAL commit via a temporary index (no ref moves, no stash entry, nothing
+    # user-visible; the loose object is gc-collectable), and THE binding gate judges that snapshot.
+    # One gate, one parser, one floor. Suites therefore run twice (stage 2 = fast worktree feedback
+    # table; stage 3 = the binding verdict on the exact snapshot bytes) — the cost of having a single
+    # authority instead of a second seam.
+    tmpidx=$(mktemp) || exit 1
+    snap_rc=1
+    if GIT_INDEX_FILE="$tmpidx" git read-tree HEAD \
+      && GIT_INDEX_FILE="$tmpidx" git add -A . \
+      && tree=$(GIT_INDEX_FILE="$tmpidx" git write-tree) \
+      && snap=$(git commit-tree "$tree" -p HEAD -m "gate: ephemeral worktree snapshot"); then
+      ./test/gate-from-sha.sh "$snap"
+      snap_rc=$?
+    else
+      echo "FAIL: could not snapshot the working tree into an ephemeral commit"
     fi
-    for m in "${mods[@]}"; do
-      b=$(basename "$m" .mjs)
-      sum=0
-      found=0
-      unrep=0
-      while IFS=$'\t' read -r _tag suite cnt _rc; do
-        sb=$(basename "$suite")
-        case "$sb" in
-          "$b".test.mjs|"$b"[-._]*.test.mjs) ;;
-          *) continue ;;
-        esac
-        found=$((found + 1))
-        if [ "$cnt" = "NONE" ]; then unrep=$((unrep + 1)); else sum=$((sum + cnt)); fi
-      done < <(grep -E '^SSL2-SUITE' "$tmp")
-
-      if [ "$found" -eq 0 ]; then
-        printf 'FAIL: %s has NO test suite (expected test/%s.test.mjs), standard is %s tests\n' "$m" "$b" "$min"
-        short=$((short + 1))
-      elif [ "$unrep" -gt 0 ]; then
-        printf 'FAIL: %s — suite does not report its count (not treated as zero, not treated as a pass)\n' "$m"
-        short=$((short + 1))
-      elif [ "$sum" -lt "$min" ]; then
-        printf 'FAIL: %s has %d tests, standard is %s\n' "$m" "$sum" "$min"
-        short=$((short + 1))
-      else
-        printf 'ok:   %s has %d tests (>= %s)\n' "$m" "$sum" "$min"
-      fi
-    done
+    rm -f "$tmpidx"
 
     echo
     echo "=============================================================="
-    printf ' gate summary: check rc=%d · test rc=%d · module shortfalls=%d\n' "$rc_check" "$rc_test" "$short"
+    printf ' gate summary: check rc=%d · test rc=%d · binding floor (delegated) rc=%d\n' "$rc_check" "$rc_test" "$snap_rc"
     echo "=============================================================="
-    if [ "$rc_check" -ne 0 ] || [ "$rc_test" -ne 0 ] || [ "$short" -ne 0 ]; then
+    if [ "$rc_check" -ne 0 ] || [ "$rc_test" -ne 0 ] || [ "$snap_rc" -ne 0 ]; then
       echo "GATE: FAIL"
       exit 1
     fi
@@ -268,7 +240,11 @@ run *ARGS:
     fi
     "{{ node }}" "{{ runner }}" "$@"
     rc=$?
-    printf '\nrun: runner exit %d (0 only when receipt.outcome == "ok")\n' "$rc"
+    # The claim here used to be `(0 only when receipt.outcome == "ok")` — FALSE. The runner's
+    # documented contract (bin/ssl2-run.mjs header) is: 0 = a run directory was produced AND its
+    # receipt verifies; `refused`/`partial` are honest results, not CLI failures. Proven live:
+    # `--fail-control` seals outcome `refused` with a verifying receipt and exits 0 by design.
+    printf '\nrun: runner exit %d (0 = run dir produced AND receipt verifies; a non-ok outcome is an honest result, not a CLI failure)\n' "$rc"
     exit "$rc"
 
 # The reproducible path: an offline rerun must reproduce a byte-identical
