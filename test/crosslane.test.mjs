@@ -82,6 +82,59 @@ test('SEAM: exactly the known serializers exist — a NEW one must be registered
   assert.equal(SERIALIZERS.length, 2, 'update SERIALIZERS when a module gains canonicalJson')
 })
 
+
+// --- SEAM 2: outcome severity order (second live divergence, CMD1 R10) ----------
+import * as C from '../lib/canonical.mjs'
+import * as S3 from '../lib/stack.mjs'
+
+test('SEVERITY SSOT is the R10 order ok<degraded<partial<refused', () => {
+  assert.deepEqual(C.OUTCOME_SEVERITY, { ok: 0, degraded: 1, partial: 2, refused: 3 })
+})
+test('SEVERITY: receipt agrees with SSOT (was already correct)', () => {
+  assert.deepEqual(R.OUTCOME_SEVERITY, C.OUTCOME_SEVERITY)
+})
+test('SEVERITY: stack agrees with SSOT (was DIVERGENT: had partial<degraded)', () => {
+  assert.deepEqual(S3.OUTCOME_SEVERITY, C.OUTCOME_SEVERITY)
+})
+test('SEVERITY: all three are the SAME frozen object, not equal copies that can drift', () => {
+  assert.equal(R.OUTCOME_SEVERITY, C.OUTCOME_SEVERITY)
+  assert.equal(S3.OUTCOME_SEVERITY, C.OUTCOME_SEVERITY)
+})
+test('SEVERITY covers every OUTCOMES member (a new outcome cannot be unranked)', async () => {
+  const { OUTCOMES } = await import('../lib/schemas.mjs')
+  for (const o of OUTCOMES) assert.equal(typeof C.OUTCOME_SEVERITY[o], 'number', o)
+  assert.equal(Object.keys(C.OUTCOME_SEVERITY).length, OUTCOMES.length)
+})
+test('worseOutcome picks the worse under the SSOT order', () => {
+  assert.equal(C.worseOutcome('ok', 'partial'), 'partial')
+  assert.equal(C.worseOutcome('degraded', 'partial'), 'partial', 'partial outranks degraded per R10')
+  assert.equal(C.worseOutcome('refused', 'partial'), 'refused')
+  assert.equal(C.worseOutcome('ok', 'ok'), 'ok')
+})
+test('worseOutcome FAILS CLOSED on an unknown outcome (treated as worst, never ignored)', () => {
+  assert.equal(C.worseOutcome('typo', 'ok'), 'typo')
+  assert.equal(C.worseOutcome('ok', 'typo'), 'typo')
+})
+
+// --- SEAM 3: excerpt normalisation (SSOT, feeds fact_id => AC-5) ---------------
+test('NFC: composed and decomposed forms normalise identically', () => {
+  assert.equal(C.normaliseExcerpt('cafe\u0301'), C.normaliseExcerpt('caf\u00e9'))
+})
+test('NFC: whitespace runs collapse and edges trim', () => {
+  assert.equal(C.normaliseExcerpt('  a \t\n  b  '), 'a b')
+})
+test('NFC: a MATERIAL text change still changes the result (not over-normalised)', () => {
+  assert.notEqual(C.normaliseExcerpt('version 0.44.3'), C.normaliseExcerpt('version 9.99.9'))
+})
+test('NFC: refuses a non-string rather than coercing', () => {
+  assert.throws(() => C.normaliseExcerpt(null), TypeError)
+  assert.throws(() => C.normaliseExcerpt(42), TypeError)
+})
+test('NFC: facts.mjs normaliser conforms to the SSOT', async () => {
+  const probes = ['cafe\u0301', '  a \t b ', 'plain', 'a\u00a0b', '']
+  for (const p of probes) assert.equal(F.normaliseExcerpt(p), C.normaliseExcerpt(p), JSON.stringify(p))
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`crosslane.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)
