@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { mintFactId } from '../lib/facts.mjs'
+import { evidenceRoot as ssotEvidenceRoot } from '../lib/canonical.mjs'
 import { join } from 'node:path'
 
 import {
@@ -822,13 +823,44 @@ test('evidenceLedgerHash is order-independent', () => {
   assert.equal(evidenceLedgerHash([F1, F2]), evidenceLedgerHash([F2, F1]))
 })
 
-test('evidenceLedgerHash de-duplicates ids', () => {
+test('evidenceLedgerHash de-duplicates IDENTICAL facts (same id AND same core)', () => {
+  // Note the narrowed claim: the pre-F4 root hashed ids alone, so it deduplicated by id regardless
+  // of content. The SSOT root hashes CORES, so two facts sharing an id but differing in content no
+  // longer collapse — which is the F4 property (the root BINDS CONTENT), not a regression.
   assert.equal(evidenceLedgerHash([F1, F1, F2]), evidenceLedgerHash([F1, F2]))
 })
 
-test('evidenceLedgerHash matches the DESIGN_V2 §3 algorithm expressed independently', () => {
-  const expected = sha256([F1.fact_id, F2.fact_id].sort().join('\n'))
-  assert.equal(evidenceLedgerHash([F1, F2]), expected)
+test('CRIT-2: evidenceLedgerHash IS the SSOT evidenceRoot (one algorithm, not two)', () => {
+  // REPLACES a test that re-implemented the OLD algorithm as its own expected value:
+  //     sha256([F1.fact_id, F2.fact_id].sort().join('\n'))
+  // That is the PRE-F4 ids-only root. The test passed because BOTH the code and its expectation
+  // carried the superseded rule — so it pinned the defect and actively defended it against the fix.
+  // It also could never have detected the divergence from facts.evidenceHash, because it never
+  // referred to it. The expectation is now the SSOT itself.
+  assert.equal(evidenceLedgerHash([F1, F2]), ssotEvidenceRoot([F1, F2]))
+  assert.equal(evidenceLedgerHash([F1]), ssotEvidenceRoot([F1]))
+  assert.equal(evidenceLedgerHash([]), ssotEvidenceRoot([]))
+})
+
+test('CRIT-2: the root BINDS CONTENT — mutating text moves it even with the id held', () => {
+  // The property the pre-F4 ids-only root did NOT have, and the reason F4 was raised.
+  const tampered = { ...F1, text: `${F1.text} MUTATED` }
+  assert.notEqual(evidenceLedgerHash([tampered]), evidenceLedgerHash([F1]))
+})
+
+test('CRIT-2: the root is 64 hex chars and never truncated', () => {
+  assert.match(evidenceLedgerHash([F1, F2]), /^[0-9a-f]{64}$/)
+})
+
+test('CRIT-2: a volatile-only difference does NOT move the root (AC-5 carve-out holds)', () => {
+  assert.equal(evidenceLedgerHash([{ ...F1, fetched_at: 'T1' }]), evidenceLedgerHash([{ ...F1, fetched_at: 'T2' }]))
+})
+
+test('CRIT-2: an in-memory fact and its JSON round-trip produce the SAME root', () => {
+  // Why factCore omits undefined-valued keys: after a round-trip they are simply absent, so a fact
+  // held in memory and the same fact read from facts.jsonl must agree. AC-5 depends on it.
+  const withUndef = { ...F1, note: undefined }
+  assert.equal(evidenceLedgerHash([withUndef]), evidenceLedgerHash([JSON.parse(JSON.stringify(withUndef))]))
 })
 
 test('evidenceLedgerHash changes when the fact set changes', () => {
