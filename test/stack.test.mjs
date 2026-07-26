@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { mintFactId } from '../lib/facts.mjs'
+import { mintFactId, createLedger } from '../lib/facts.mjs'
 import { evidenceRoot as ssotEvidenceRoot } from '../lib/canonical.mjs'
 import { sealReceipt } from '../lib/receipt.mjs'
 import { join } from 'node:path'
@@ -1517,5 +1517,68 @@ if (failed.length > 0) {
 }
 // The previous line read `${passed}/${passed}` — an unconditional perfect ratio that could never
 // show a shortfall. Every count this suite ever printed was a tautology rather than a measurement.
+// ═══ HD-1 — a whitespace-only excerpt LAUNDERED across the stacking seam ═══════════════════════
+//
+// Raised by CMD1 (HUNTER-D), re-derived here by execution before any fix. `ledger.add` has always
+// refused an excerpt that normalises to empty ("an empty span is not evidence"), but `inheritFacts`
+// validated FACT_SCHEMA only — and `minLength` counts whitespace. So a fact the ledger would reject
+// at mint time crossed the seam and arrived downstream as inherited evidence backing nothing.
+//
+// Pinned as PARITY between the two doors, not as a new rule: whatever `ledger.add` refuses on these
+// two fields, inheritance must refuse identically.
+const HD1 = (excerpt, source_url = 'https://hd1.example/a') => ({
+  fact_id: mintFactId(source_url, excerpt),
+  text: 'a real claim',
+  source_url,
+  excerpt,
+  content_sha256: '0'.repeat(64),
+  trust_tier: 'primary',
+  fetched_at: '2026-01-01T00:00:00.000Z',
+})
+
+test('HD-1a a whitespace-only excerpt is NOT inherited', () => {
+  const r = inheritFacts([HD1('  ')], { verifyAddress: false })
+  assert.equal(r.facts.length, 0, 'a span that normalises to nothing is not evidence')
+  assert.equal(r.voided.length, 1)
+  assert.equal(r.voided[0].reason, 'low_trust')
+})
+
+test('HD-1b the void note names the NORMALISATION, not a schema violation', () => {
+  // A schema \S band-aid would shadow this semantic message with a contract error, and is weaker
+  // than what normalisation actually sees. The message is the difference between a reader learning
+  // "this span was empty" and "this object failed a rule".
+  const r = inheritFacts([HD1('\t\n  ')], { verifyAddress: false })
+  assert.match(r.notes.join(' '), /excerpt normalises to empty/)
+})
+
+test('HD-1c inheritance and ledger.add agree on every excerpt shape (parity is the fix)', () => {
+  for (const ex of ['  ', '\t', '\n\n', '   ']) {
+    let ledgerRefused = false
+    // A BARE `catch` made this test VACUOUS on its first draft: `createLedger` was not imported, the
+    // ReferenceError was swallowed, `ledgerRefused` was unconditionally true, and the assertion
+    // passed without the ledger ever being called. Re-throwing the wiring errors is what makes the
+    // comparison real. A check that cannot fail is not a check.
+    try { createLedger().add(HD1(ex)) } catch (e) {
+      if (e instanceof ReferenceError) throw e
+      ledgerRefused = true
+    }
+    const inherited = inheritFacts([HD1(ex)], { verifyAddress: false }).facts.length
+    assert.equal(ledgerRefused, inherited === 0,
+      `doors disagree on ${JSON.stringify(ex)}: ledger refused=${ledgerRefused}, inherited=${inherited}`)
+  }
+})
+
+test('HD-1d a blank source_url is not inherited — a fact must be locatable', () => {
+  const r = inheritFacts([HD1('a real span', '   ')], { verifyAddress: false })
+  assert.equal(r.facts.length, 0)
+  assert.match(r.notes.join(' '), /source_url is blank/)
+})
+
+test('HD-1e an HONEST fact still crosses the seam (the guard is not over-tightened)', () => {
+  const r = inheritFacts([HD1('a genuinely quoted span')], { verifyAddress: false })
+  assert.equal(r.facts.length, 1, 'over-tightening this guard would break legitimate stacking')
+  assert.equal(r.voided.length, 0)
+})
+
 console.log(`SSL2-COUNT ${passed + failed}`)
 console.log(`PASS — ${passed}/${passed + failed} tests green (lib/stack.mjs)`)

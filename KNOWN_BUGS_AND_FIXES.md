@@ -37,10 +37,15 @@ fixed immediately by the surface owner → gate-from-sha green → logged here.
 | cmd1-GATE-F6 | F | `H04`/`I03` matched `/SSL2-COUNT/` against their **own source** — which the assertion line itself contains — so deleting the real emit line still passed (vacuous; guard-named-test class) | `test/frontdoor.test.mjs:443`, `test/workflow-conformance.test.mjs:526` (pre-fix) | CMD1 — **mutation-proven both ways**: emit deleted → rc=1 (was rc=0); restored → rc=0, file byte-identical | `16425b6` | **FIXED** · asserts the emit statement |
 | cmd1-GATE-F1 | F | Reconcile `for path in $INVENTORY` **word-split on spaces** — a committed `lib/x.mjs y.mjs` split into two already-declared tokens and escaped the existence/declaration check → `GATE: PASS` with an undeclared zero-coverage module (reopened R35/finding.43 via one legal character) | `test/gate-from-sha.sh:129` (pre-fix) | CMD1 — HUNTER-F proved end-to-end on a throwaway commit; CMD1 re-proved the fixed logic catches it (missing=1) | `a4a9bbb` | **FIXED** · exact whole-line membership |
 
+| cmd1-GATE-F3 | F | The "exactly one SSL2-COUNT marker" ambiguity guard used `grep -c` (counts matching **lines**), so two markers on one physical line read as `1` and the reader silently took the first | `test/gate-from-sha.sh:279` (pre-fix) | CMD1 — proven: old `grep -c`=1, occurrence count=2 on the same input | `163e3b8` | **FIXED** · counts occurrences |
+| cmd1-GATE-F4 | F | `$(basename "$suite")` spliced into `grep -E` — literal dots act as wildcards, so two co-named suites cross-read each other's cached rc/count | `test/gate-from-sha.sh:434,471` (pre-fix) | CMD1 — proven: ERE returned `adverse-rootXtest.mjs`(99,rc=1) when asked for `adverse-root.test.mjs`(5,rc=0); `awk $1==n` returns the correct row | `163e3b8` | **FIXED** · exact field match |
+
 ## FALSE POSITIVES (verified NOT bugs — do not re-chase)
 
 | # | Claim | Why it's not a bug | Verified by |
 |---|---|---|---|
+| cmd1-FP-E3 | HUNTER-E: synthesis barrier has no null-guard (`:619`), so an agent failure false-greens | `synthesis` **is** guarded at every consumer — `:644` `DO_ADVERSARY && synthesis && synthesis.spine_claims`, `:676`/`:677` `synthesis &&`, `:713` ternary. The claimed unguarded line does not exist. | CMD1 — read every `synthesis` consumer |
+| cmd1-FP-E4 | HUNTER-E: `synthesis.spine_claims.filter(...)` unguarded → TypeError after full spend | `:713` already reads `synthesis ? (synthesis.spine_claims \|\| []).length : 0` — guarded twice over. | CMD1 — read the line |
 | cmd2-FP-1 | `receipt.mjs:146` `typeof value === 'object'` has no null guard, so `Object.getPrototypeOf(null)` throws | `gateSize` line 124 returns `0` for `undefined`/`null`/`false` before reaching it. `null` is unreachable at 146. | CMD2 — read the guard chain, then executed `gateSize(null) === 0` |
 | cmd2-FP-2 | `factCore` preserves an own `__proto__` key from `JSON.parse`, so a consumer doing `Object.assign` would pollute the prototype | **Zero** `Object.assign` calls exist across all six A/B/C modules — no vector. Prototype verified clean after the call. | CMD2 — `rg 'Object\.assign'` over A/B/C → 0 hits |
 | cmd2-FP-3 | `gateSize(Number.MAX_SAFE_INTEGER + 1)` loses precision in a gate count | Only 0-vs-non-zero affects the outcome, and a 9e15 count fails **closed**. Precision loss cannot flip a gate to empty. | CMD2 — executed |
@@ -168,3 +173,54 @@ than against it:
 
 So the severity of the live-path exposure is genuinely **unknown from here**; the defect in the
 library's contract is not. The budget belongs where the bytes are consumed.
+
+---
+
+## §HD-1 — whitespace-only excerpt laundered across the stacking seam (surface B, CMD2)
+
+**Raised by** CMD1 (HUNTER-D) · **Verdict** CONFIRMED, re-derived by CMD2 execution · **Fixed**
+`lib/stack.mjs` `inheritFacts` · **Tests** +5 in `stack.test.mjs` (160 -> 165)
+
+`ledger.add` has always refused an excerpt that normalises to empty — *"an empty span is not
+evidence"*. `inheritFacts` validated `FACT_SCHEMA` only, and **`minLength` counts whitespace**. So a
+fact the ledger would reject at mint time crossed the stacking seam and arrived downstream as
+inherited evidence backing nothing. Same shape as the missing-`text` hole already closed above, one
+field over.
+
+**Re-derivation (executed, not read):**
+
+| excerpt | `ledger.add` | `inheritFacts` (pre-fix) |
+|---|---|---|
+| `'  '` whitespace-only | REFUSED — normalises to empty | **kept — LAUNDERED** |
+| `''` empty | REFUSED (schema `minLength`) | 0 — already correct |
+| honest span | admitted | kept — correct |
+
+**Fix** applies `ledger.add`'s pair at the inheritance door: `normaliseExcerpt(f.excerpt) === ''` and
+`f.source_url.trim() === ''`. Deliberately **not** a schema `\S` pattern — CMD1 measured that variant
+weaker than normalisation, shadowing the semantic message with a contract error, and breaking facts
+036/037. **Parity is the fix:** one rule, enforced at both doors, pinned by `HD-1c`.
+
+### Two things this fix surfaced that are NOT part of HD-1
+
+1. **A zero-width-only excerpt (`U+200B`) is admitted by BOTH doors.** `normaliseExcerpt` collapses
+   `\s`, and `U+200B` is not `\s` in JavaScript. This is a real gap, but it is **not fixed here**:
+   `normaliseExcerpt` feeds the `fact_id` mint formula, so changing it changes every content address
+   in the corpus. That is a breaking change to content addressing and belongs to whoever owns the
+   mint contract, with a migration — not to a bug-hunt patch. **Raised, not taken.**
+2. **`SSL2-COUNT` misreports whenever a suite fails.** `stack.test.mjs` prints
+   `${passed + failed}` where `failed` is an **array**, so a failing run emits
+   `161[object Object],[object Object]…`. Green runs are correct only because `n + [] === "n"`. The
+   gate still catches a failing suite by rc, so this is a reporting defect rather than a hole —
+   logged for the suite's owner.
+
+### The vacuous test I wrote and caught
+
+`HD-1c` passed on its first draft **for the wrong reason**: `createLedger` was not imported, the
+`ReferenceError` was swallowed by the test's own bare `catch`, and `ledgerRefused` was
+unconditionally `true`. Verified by breaking the import deliberately — the test now FAILS, where
+before it passed. Fixed by importing the symbol and re-throwing `ReferenceError` instead of treating
+every throw as a refusal.
+
+This is the *"checks that cannot fail"* class CMD3 documented on its own harness this same session. A
+bare `catch` in a test that is comparing two behaviours will happily report agreement between a real
+behaviour and a wiring error.
