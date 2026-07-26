@@ -1,0 +1,281 @@
+hunter: HUNTER-F
+session: ssl2-bughunt-S1010921
+sha: d64db3b68fddf6ee390c099692fa03a455900231
+surface: [test/gate-from-sha.sh, "test/*.test.mjs"]
+node_version: v22.23.1
+summary:
+  highs: 2
+  meds: 3
+  lows: 1
+  note: >-
+    Job 1 (gate script): 2 HIGH, both RUN end-to-end against throwaway git commits with the
+    real, unmodified test/gate-from-sha.sh (copied nowhere — invoked in place, cwd inside a
+    scratch repo). GATE-F1 is the headline: an unquoted `for x in $VAR` word-split lets a
+    single, completely undeclared, zero-coverage module escape the "every lib module must
+    have a declared covering suite" reconcile (the R35/finding.43 mechanism) when its
+    filename contains a space whose split halves each equal an already-declared module
+    path — proven GATE: PASS / missing-suites=0 / rc=0 on a commit that violates the
+    standard. GATE-F2 shows the deleted-red check and the nested-suite-discovery feature
+    disagree, flipping a legitimate PASS-WITH-BLOCKERS (rc=2) into FAIL (rc=1) for a probe
+    that is present, red, and still merge-blocking. GATE-F3/F4 are real parser gaps (MED),
+    reasoned + isolate-tested (F4) or output-tested (F3) rather than run to a flipped
+    verdict. Job 2: one self-referential VACUOUS test class found in two suites (frontdoor
+    H04, workflow-conformance I03) and definitively proven by mutation (deleted the actual
+    marker line, test still passed); one uncovered-contract gap in gate-config.test.mjs
+    that is the direct reason GATE-F1 was never caught. Prior findings 39/41/43/45 verified
+    CLOSED in this commit and not re-claimed.
+
+findings:
+
+  - id: GATE-F1
+    pattern: unquoted-word-split-reconcile-bypass
+    severity: HIGH
+    confidence: HIGH
+    file: test/gate-from-sha.sh
+    lines: "99-109, 128-137"
+    title: >-
+      Undeclared, zero-coverage module escapes the existence/declaration reconcile via a
+      space in its filename (unquoted `for x in $VAR` splits on ALL whitespace, not just
+      the newlines separating real entries)
+    quote: |
+      for path in $INVENTORY; do
+        found=0
+        for decl in $DECLARED_MODULES; do [ "$decl" = "$path" ] && found=1 && break; done
+        if [ "$found" -eq 0 ]; then
+          echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md ..."
+    hostile_input: |
+      Commit two normally-declared modules `lib/x.mjs` and `y.mjs` (each with a covering,
+      floor-meeting suite), plus ONE additional, completely undeclared file whose single
+      basename is literally `x.mjs y.mjs` (path `lib/x.mjs y.mjs` — one git blob, one
+      embedded space, zero slashes). docs/TEST_MAP.md never mentions it.
+    proof: |
+      Ran the real, byte-for-byte test/gate-from-sha.sh from this repo against a throwaway
+      git commit (git init; git add -A; git commit) containing exactly that shape plus the
+      11 required adverse stubs (green, to isolate this one variable):
+        IN-COMMIT TOTAL = 650 across 13 suite(s); failing=0; missing-suites=0; ...
+        GATE: PASS at 6a483a5 — count derived from the commit, not the working tree
+      `git ls-tree -r --name-only HEAD` shows `lib/x.mjs y.mjs` IS in the commit; no
+      "UNDECLARED MODULE" line was ever printed for it. `$INVENTORY` word-splits the entry
+      into the two tokens `lib/x.mjs` and `y.mjs`, and BOTH already equal declared paths,
+      so `found=1` fires for both fragments and the real (space-containing) path is never
+      checked as a whole.
+    downstream_symptom: >-
+      A committed file with zero tests and zero TEST_MAP declaration produces a clean
+      "GATE: PASS" — the exact defect class (R35/finding.43, "exists but not declared")
+      this hardening pass explicitly closed, reopened by one filesystem-legal character.
+      The same unquoted-iteration bug is present in the DECLARED_MODULES union loop
+      (lines 99-109) and in `for f in $(find "$WORK/test" ...)` at line 257 (a suite
+      basename containing a space would similarly mis-split, though not demonstrated
+      end-to-end here).
+    fix: |
+      # Replace every `for x in $VAR` over a newline-joined path list with line-based
+      # reads (already used elsewhere in this file for MAPROWS/INVROWS):
+      while IFS= read -r path; do
+        [ -z "$path" ] && continue
+        found=0
+        while IFS= read -r decl; do
+          [ "$decl" = "$path" ] && found=1 && break
+        done <<< "$DECLARED_MODULES"
+        [ "$found" -eq 0 ] && { echo "UNDECLARED MODULE: $path ..."; missing=$((missing+1)); }
+      done <<< "$INVENTORY"
+      # same pattern for the union loop (L99) and `find ... -print0 | while IFS= read -r -d ''`.
+
+  - id: GATE-F2
+    pattern: deleted-red-vs-nested-discovery-inconsistency
+    severity: HIGH
+    confidence: HIGH
+    file: test/gate-from-sha.sh
+    lines: "243-251 vs 257"
+    title: >-
+      The deleted-red-probe check only looks at two FLAT candidate paths while the suite
+      loop discovers suites recursively — reorganising an accepted expected-red probe into
+      a subdirectory (same basename) flips a legitimate PASS-WITH-BLOCKERS into FAIL
+    quote: |
+      for _er in $EXPECTED_RED; do
+        if [ ! -f "$WORK/test/$_er" ] && [ ! -f "$WORK/$_er" ]; then
+          echo "  DELETED EXPECTED-RED PROBE: $_er is in the required set but absent ..."
+      # vs the suite loop, one screen below:
+      for f in $(find "$WORK/test" -type f \( -name '*.test.mjs' -o -name 'ac.mjs' \) | sort) ; do
+    hostile_input: |
+      Move `test/adverse-binding.test.mjs` to `test/sub/adverse-binding.test.mjs` (same
+      basename, still red, still declared expected-red) — a reorganisation the script's own
+      comment claims is safe ("NESTED SUITES ARE DISCOVERED ... adding a subdirectory
+      cannot hide a suite from the gate").
+    proof: |
+      Ran the real gate against a throwaway commit with 10 adverse probes flat and the
+      11th (`adverse-binding.test.mjs`) moved to `test/sub/`:
+        adverse-binding.test.mjs   rc=1 rows=1  EXPECTED-RED (DEFECTS=1) — MERGE-BLOCKING
+        DELETED EXPECTED-RED PROBE: adverse-binding.test.mjs is in the required set but
+        absent from b071cdd
+        ... deleted-red=1 ...
+        GATE: FAIL at b071cdd
+      The probe visibly ran, was correctly classified EXPECTED-RED, and was ALSO reported
+      deleted in the same run — the exit code is FAIL (1) instead of the correct
+      PASS-WITH-BLOCKERS (2) for an unchanged, still-detected, still-merge-blocked defect.
+    downstream_symptom: >-
+      A legitimate reorganisation (which the script's own commentary explicitly says is
+      supported) produces a false "probe deleted" alarm and downgrades the exit code
+      semantics (1 vs 2) for a state that has not actually regressed — noise that trains
+      operators to distrust or override the deleted-red signal.
+    fix: |
+      # Reuse the same recursive existence check the suite loop already does instead of
+      # two flat `-f` probes:
+      for _er in $EXPECTED_RED; do
+        found=0
+        while IFS= read -r _f; do
+          [ "$(basename "$_f")" = "$_er" ] && found=1 && break
+        done < <(find "$WORK/test" "$WORK" -maxdepth 1 -o -path "$WORK/test/*" -name "$_er" 2>/dev/null)
+        [ "$found" -eq 0 ] && { echo "DELETED EXPECTED-RED PROBE: $_er ..."; missing_red=$((missing_red+1)); }
+      done
+
+  - id: GATE-F3
+    pattern: line-count-not-occurrence-count
+    severity: MEDIUM
+    confidence: MEDIUM
+    file: test/gate-from-sha.sh
+    lines: "266-273"
+    title: >-
+      The "exactly one SSL2-COUNT marker" refusal (GATE-LOW-7) counts matching LINES, not
+      occurrences — two markers glued onto one physical output line are never ambiguous
+    quote: |
+      nmark="$(printf '%s' "$out" | /usr/bin/grep -cE 'SSL2-COUNT [0-9]+')"
+      if [ "$nmark" -gt 1 ]; then
+        echo "  $(basename "$f"): emitted $nmark SSL2-COUNT markers — ambiguous, refusing ..."
+    hostile_input: |
+      A suite whose single console.log line is:
+        SSL2-COUNT 3 (real) trailing noise SSL2-COUNT 999 (fabricated, matches TEST_MAP)
+    proof: |
+      Ran the real gate against this suite: no "ambiguous" line was ever printed (`nmark`
+      stayed 1 because `grep -c` counts matching LINES); the picked value came from
+      `grep -oE ... | head -1`, i.e. the FIRST occurrence on that one line, exactly the
+      "scored on the first one — ordering-dependent" failure GATE-LOW-7 says it closed.
+      (In this run the drift/floor checks caught the resulting TEST_MAP disagreement for
+      an unrelated reason, so the bottom line still FAILed here — the finding is that the
+      specific ambiguity guard never engaged, not that this run passed clean.)
+    downstream_symptom: >-
+      The stated contract ("a suite emitting anything OTHER than exactly ONE marker is
+      refused") is falsified by same-line duplication; a suite whose FIRST marker
+      coincidentally agrees with its TEST_MAP row would sail through with a silently
+      wrong count and no ambiguity warning at all.
+    fix: |
+      # Count occurrences, not matching lines:
+      nmark="$(printf '%s' "$out" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | wc -l)"
+
+  - id: GATE-F4
+    pattern: unescaped-basename-as-ere-pattern
+    severity: MEDIUM
+    confidence: MEDIUM
+    file: test/gate-from-sha.sh
+    lines: "421, 458"
+    title: >-
+      `$(basename "$suite")` is spliced unescaped into a `grep -E` anchor against
+      $COUNTS — literal dots in a filename act as regex wildcards, so two adversarially
+      co-named committed suites can cross-read each other's cached rc/count
+    quote: |
+      _cached="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | head -1)"
+      ...
+      first="$(/usr/bin/grep -E "^$(basename "$suite") " "$COUNTS" 2>/dev/null | awk '{print $2}' | head -1)"
+    hostile_input: |
+      Two same-length committed suites ending in the mandatory literal `.test.mjs`, e.g.
+      `a.b.test.mjs` and `aXb.test.mjs` (X any character in the same position as a literal
+      dot in the other name).
+    proof: |
+      Isolated the exact mechanism (grep, not the full gate, given time budget — the gate
+      end-to-end run is a straightforward two-file follow-up):
+        $ printf 'aXb.test.mjs 5 0\n' > counts_test
+        $ grep -E "^a.b.test.mjs " counts_test   # pattern built the same way L421/L458 build it
+        aXb.test.mjs 5 0      <- MATCHED: an unrelated file's COUNTS line satisfies the lookup
+    downstream_symptom: >-
+      A module resolving to suite `a.b.test.mjs` could read `aXb.test.mjs`'s cached rc/count
+      (or vice versa) if both are present in the commit — the exact "membership test written
+      as a pattern/substring search is not a membership test" class this script's own
+      comments (R38/finding.45) name as a recurring root cause, recurring here in the
+      $COUNTS cache lookups added by the finding.44/47 hardening.
+    fix: |
+      # Exact-field match via awk instead of basename-as-regex:
+      _cached="$(awk -v n="$(basename "$suite")" '$1==n{print;exit}' "$COUNTS")"
+
+  - id: GATE-F5
+    pattern: uncovered-contract
+    severity: MEDIUM
+    confidence: MEDIUM-HIGH
+    file: test/gate-config.test.mjs
+    lines: "368-375, 508-524"
+    title: >-
+      test/gate-config.test.mjs — the dedicated companion suite for gate-from-sha.sh's own
+      hardening — has zero coverage for whitespace/word-split filename shapes, the exact
+      gap GATE-F1 exploits
+    quote: |
+      test('E10 an UNDECLARED module is caught by the inventory reconcile', () => {
+        const g = gateWith((d) => {
+          writeFileSync(join(d, 'lib', 'orphan.mjs'), 'export const x = 1\n')
+        })
+      test('F06 R39(2) an EXTENSIONLESS executable is in scope', () => {
+        const g = gateWith((d) => { mkdirSync(...); writeFileSync(join(d, 'bin', 'tool'), ...) })
+    hostile_input: n/a — negative space (absence of a test class), demonstrated by grep
+    proof: |
+      `grep -n "space\|quote\|word.split\|IFS\|basename" test/gate-config.test.mjs` returns
+      exactly one hit (A16, about numeric SSL2_TEST_MIN whitespace, unrelated to filenames).
+      E10/F04/F05/F06/F07 each add exactly ONE simple-named undeclared file in isolation
+      (`orphan.mjs`, `sneaky.cjs`, `s.py`, `tool`) — never a space-containing name, and
+      never a two-declared-plus-one-undeclared scenario where word-splitting could mask
+      the third file, which is precisely the shape GATE-F1 proves is exploitable.
+    downstream_symptom: >-
+      The suite whose stated job is to hold this script to its own hardening claims
+      ("an unforeseen file lands IN scope and fails CLOSED") never exercised the one input
+      class (embedded whitespace) that defeats the unquoted bash iteration underneath it.
+    fix: |
+      # Add (illustrative, not literal patch): a G-series test committing
+      # `lib/x.mjs y.mjs` alongside two declared modules `lib/x.mjs` and `y.mjs`, asserting
+      # `/UNDECLARED MODULE: lib\/x\.mjs y\.mjs/` appears and rc != 0.
+
+  - id: GATE-F6
+    pattern: guard-named-test / vacuous-self-reference
+    severity: HIGH
+    confidence: HIGH
+    file: "test/frontdoor.test.mjs, test/workflow-conformance.test.mjs"
+    lines: "frontdoor.test.mjs:443-445 (H04); workflow-conformance.test.mjs:526-528 (I03)"
+    title: >-
+      "This suite reports a machine-readable count" reads the suite's OWN source file and
+      matches /SSL2-COUNT/ against it — the assertion's own regex literal contains the
+      string it is checking for, so the test cannot fail even if the real marker line
+      (the thing it claims to verify) is deleted
+    quote: |
+      test('H04 this suite reports a machine-readable count', () => {
+        assert.match(readFileSync(join(HERE, 'frontdoor.test.mjs'), 'utf8'), /SSL2-COUNT/)
+      })
+      test('I03 this suite reports a machine-readable count', () => {
+        assert.match(readFileSync(join(HERE, 'workflow-conformance.test.mjs'), 'utf8'), /SSL2-COUNT/)
+      })
+    hostile_input: |
+      Delete the real emission line `console.log(\`\nSSL2-COUNT ${total}\`)` from
+      frontdoor.test.mjs, leaving H04 itself untouched.
+    proof: |
+      Copied frontdoor.test.mjs, textually replaced the actual marker-emission line with an
+      unrelated console.log, ran H04's exact assertion logic standalone against the mutated
+      file:
+        $ node -e "assert.match(readFileSync('frontdoor.test.mjs.mutated','utf8'),/SSL2-COUNT/)"
+        H04 STILL PASSES even though the actual SSL2-COUNT marker line was deleted
+      It passes because H04's own source line (`/SSL2-COUNT/`) is still textually present in
+      the file being scanned — the test is checking for its own regex literal, not for the
+      feature it names.
+    downstream_symptom: >-
+      A "this suite reports a machine-readable count" test that can never fail for the
+      reason its title claims — the guard-named-test class named in the task brief,
+      caught here with a concrete mutation proof rather than asserted from reading. If the
+      real marker line were ever accidentally deleted (breaking the gate's own count
+      parsing per GATE-F1's sibling drift checks), H04/I03 would give false confidence
+      that this suite is still gate-compatible.
+    fix: |
+      # Narrow the match to the specific emission call site, or better, spawn the suite:
+      test('H04 this suite reports a machine-readable count', () => {
+        const out = execFileSync('node', [join(HERE, 'frontdoor.test.mjs')], { encoding: 'utf8' })
+        assert.match(out, /SSL2-COUNT \d+/)
+      })
+      # (spawning is the robust fix; a same-file regex can only ever be self-referential)
+
+closed_prior_findings_reverified:
+  - "39 (SSL2_TEST_MIN invalid-fallback-to-floor): CONFIRMED CLOSED — refuse_config() fires rc=3 before any suite runs, verified in the live gate run at d64db3b and in gate-config.test.mjs A01-A16."
+  - "41 (TEST_MAP row outside lib/bin/ invisible to floor): CONFIRMED CLOSED — MODULE_ROWS derivation covers test/gate-from-sha.sh (65 tests) in the live run."
+  - "43 (existence-implies-declared one-way reconcile): CONFIRMED CLOSED for ordinary filenames — bidirectional INVROWS/DECLARED_MODULES reconcile verified; GATE-F1 shows the SAME mechanism has a residual bypass via whitespace-splitting, which is new."
+  - "45 (grep -qF whole-file substring declaration match): CONFIRMED CLOSED — row_module()/map_cell() column-scoped parse verified; notes-cell mentions do not count as declared (tested in gate-config.test.mjs E19/E20)."

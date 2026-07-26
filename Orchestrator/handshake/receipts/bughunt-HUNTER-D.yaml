@@ -1,0 +1,219 @@
+hunter: HUNTER-D
+session: ssl2-bughunt-S1010921
+sha: d64db3b68fddf6ee390c099692fa03a455900231
+surface: [lib/schemas.mjs, lib/validate.mjs]
+node_version: v22.23.1
+summary:
+  highs: 3
+  meds: 4
+  note: >-
+    3 HIGH residuals, all vacuous-satisfaction (J5/J6) that the evidence/gate/stacking
+    passes did not cover. J8 ReDoS confirm-CLOSED (patterns are author-fixed ^[0-9a-f]{n}$,
+    normaliseExcerpt uses linear /\s+/gu). J8 proto-pollution confirm-CLOSED on this surface
+    (JSON.parse makes __proto__ an own key caught by additionalProperties:false; validator
+    uses Set for allowed-keys; no dynamic key writes from input). All findings below were
+    RUN with node and pass when they should not.
+
+findings:
+
+  - id: HD-1
+    pattern: J5
+    severity: HIGH
+    confidence: HIGH
+    file: lib/schemas.mjs
+    lines: "106, 71-73"
+    title: Whitespace-only excerpt is admitted as evidence and content-addresses to empty
+    quote: |
+      excerpt: str(LIMITS.EXCERPT, 'verbatim span from the source — never paraphrased'),
+      // str():
+      const str = (maxLength, description) => (description === undefined
+        ? { type: 'string', minLength: 1, maxLength }
+        : { type: 'string', minLength: 1, maxLength, description })
+    hostile_input: |
+      { fact_id:'0123456789abcdef', text:'t', source_url:'http://x',
+        excerpt:'   \t  ', content_sha256:'a'.repeat(64), trust_tier:'primary' }
+    proof: |
+      validate(FACT_SCHEMA, factWs).valid === true
+      normaliseExcerpt('   \t  ') === '' (length 0)
+    downstream_symptom: >-
+      minLength:1 counts raw chars, so a whitespace-only "verbatim span" passes. fact_id is
+      minted from normaliseExcerpt(excerpt) which collapses+trims to "" — so the fact backs
+      ZERO evidence content, and every whitespace-only excerpt from the same URL collides to
+      one id. This is the canonical J5 the loom exists to prevent (the excerpt analog of
+      key_facts:[""]). str() gives minLength:1 but never requires a non-whitespace char.
+    fix: |
+      # require at least one non-whitespace char (validator supports `pattern`):
+      const str = (maxLength, description) => ({
+        type: 'string', minLength: 1, maxLength, pattern: '\\S',
+        ...(description === undefined ? {} : { description }),
+      })
+      # '\S'.test('   ') === false -> whitespace-only rejected; 'a b' still passes.
+
+  - id: HD-2
+    pattern: J6
+    severity: HIGH
+    confidence: HIGH
+    file: lib/schemas.mjs
+    lines: "355, 358, 401-403"
+    title: AC-7 negative control passes with NO planted facts (audit guards empty array, not absence)
+    quote: |
+      required: ['planted', 'rejected', 'rejected_by'],
+      planted_fact_ids: factIdRefs('the REAL, resolvable ids the planted claim cited'),
+      // audit:
+      if (nc.planted_fact_ids !== undefined && nc.planted_fact_ids.length === 0) {
+        v.push('AC-7 FAIL: planted_fact_ids is empty ...')
+      }
+    hostile_input: "{ planted:'a claim', rejected:true, rejected_by:'adversary', why:'y' }"
+    proof: |
+      validate(NEGATIVE_CONTROL_SCHEMA, nc).valid === true
+      auditNegativeControl(nc) === []   // AC-7 reported SATISFIED
+    downstream_symptom: >-
+      planted_fact_ids is NOT in `required`, and the audit only rejects an EMPTY array, never
+      an ABSENT one. So a negative-control record that planted nothing real-but-irrelevant is
+      credited as passing the relevance gate — the exact Goodhart shape the docstring warns
+      about, one level up: the control shows green precisely by not planting the thing it
+      exists to plant. run.mjs:415 builds planted from negativeControl.claim; a control with no
+      cite makes AC-7 vacuous while the receipt reads PASS.
+    fix: |
+      # in auditNegativeControl, replace the `!== undefined && length===0` guard with:
+      if (!Array.isArray(nc.planted_fact_ids) || nc.planted_fact_ids.length === 0) {
+        v.push('AC-7 FAIL: planted_fact_ids absent/empty — nothing real was planted; control is vacuous')
+      }
+      # and add 'planted_fact_ids' to NEGATIVE_CONTROL_SCHEMA.required.
+
+  - id: HD-3
+    pattern: J5
+    severity: HIGH
+    confidence: MED
+    file: lib/schemas.mjs
+    lines: "300-306"
+    title: Adversary `verdict` is free-text, not an enum — categorical judgment is unjoinable
+    quote: |
+      required: ['claim', 'verdict', 'why', 'facts_considered'],
+      properties: {
+        claim: { type: 'string' },
+        verdict: { type: 'string', description: 'SUPPORTED | UNSUPPORTED | SPECULATIVE' },
+        why: { type: 'string' },
+    hostile_input: |
+      { verdicts:[{ claim:'X', verdict:'lgtm', why:'w', facts_considered:['0123456789abcdef'] }] }
+      # also passes: verdict:'', verdict:'unsupported'(lowercase), verdict:'SUPPORTED '(trailing space)
+    proof: |
+      validate(ADVERSARY_SCHEMA, advBad).valid === true   // verdict='lgtm'
+      verdict='' and verdict='unsupported' also validate true
+    downstream_symptom: >-
+      STAGES/OUTCOMES/TRUST_TIERS/VOID_REASONS and even rejected_by are closed enums; the
+      module's own line 35 declares "a free-text stage cannot be machine-joined" — yet the
+      adversary's categorical verdict is left free-text. The stored contract records an
+      unsupported claim as verdict 'lgtm'/''/'unsupported', so any consumer filtering
+      verdict === 'UNSUPPORTED' silently miscounts and an unsupported finding is laundered as
+      not-unsupported. (Live admission uses relevance.mjs admitClaims, so the immediate-run gate
+      is unaffected — this is a stored-contract/machine-join residual, hence confidence MED.)
+    fix: |
+      export const VERDICTS = Object.freeze(['SUPPORTED', 'UNSUPPORTED', 'SPECULATIVE'])
+      # in ADVERSARY_SCHEMA:
+      verdict: { type: 'string', enum: [...VERDICTS] },
+
+  - id: HD-4
+    pattern: J5
+    severity: MED
+    confidence: HIGH
+    file: lib/schemas.mjs
+    lines: "221-224, 258-259, 272-274"
+    title: Evidence-bearing text fields accept empty string (bare {type:'string'}, no minLength)
+    quote: |
+      spine_claims items:  claim: { type: 'string' },  reasoning: { type: 'string' },
+      verify items:        name/url/what_it_is/kind: { type: 'string' }
+      resource_table:      name/url/kind/role: { type: 'string' }
+    hostile_input: |
+      { resource_table:[], spine_claims:[{ claim:'', fact_ids:['0123456789abcdef'], reasoning:'' }], gaps:[] }
+    proof: "validate(SYNTH_SCHEMA, synBad).valid === true   // empty claim + empty reasoning"
+    downstream_symptom: >-
+      str() (minLength:1) was applied to some fields but these evidence-bearing text fields use
+      bare {type:'string'}, so "" satisfies required. A spine_claim with an empty claim citing
+      real fact_ids passes — an empty claim arrives LOOKING sourced. relevance.mjs:113 does trim
+      the claim at ADMIT time, but the SYNTH stage contract/receipt still accepts and stores it.
+    fix: |
+      # route these through the hardened str() (which after HD-1 also blocks whitespace):
+      claim: str(LIMITS.TEXT), reasoning: str(LIMITS.REASONING),
+      name: str(LIMITS.SHORT), url: str(LIMITS.URL), what_it_is: str(LIMITS.TEXT),
+      kind: str(LIMITS.SHORT), role: str(LIMITS.SHORT), why: str(LIMITS.TEXT)
+
+  - id: HD-5
+    pattern: J5
+    severity: MED
+    confidence: HIGH
+    file: lib/schemas.mjs
+    lines: "162-164"
+    title: Fabricated-void R2 rule satisfied by a whitespace-only claim
+    quote: |
+      if (entry.reason === 'fabricated' && !entry.claim) {
+        violations.push("reason='fabricated' requires 'claim' (the claim the fabricated id came from)")
+      }
+    hostile_input: |
+      { fact_id:'0123456789abcdef', reason:'fabricated', stage:'fetch', observed_at:'t', claim:'   ' }
+    proof: |
+      validate(VOID_ENTRY_SCHEMA, ve).valid === true
+      auditVoidEntryRules(ve) === []   // R2 rule reported SATISFIED with a whitespace claim
+    downstream_symptom: >-
+      `!entry.claim` is false for any non-empty string incl. '   '. claim is str() (minLength:1)
+      so whitespace passes the schema, then satisfies the "fabricated needs a claim" R2 rule —
+      the fabricated citation is recorded with no readable claim, defeating exactly the R2
+      integrity the rule was added to preserve (which finding was shed becomes invisible).
+    fix: |
+      if (entry.reason === 'fabricated' &&
+          (typeof entry.claim !== 'string' || entry.claim.trim() === '')) {
+        violations.push("reason='fabricated' requires a non-empty 'claim'")
+      }
+
+  - id: HD-6
+    pattern: J4
+    severity: MED
+    confidence: HIGH
+    file: lib/schemas.mjs / lib/validate.mjs
+    lines: "schemas.mjs:226; validate.mjs:131-135"
+    title: Unbounded `confidence` accepts Infinity/NaN-range and out-of-[0,1] values
+    quote: |
+      confidence: { type: 'number' },
+      // validator: number check has no minimum/maximum support at all
+      if (t === 'string' || t === 'number' || t === 'boolean') { if (actual !== t) {...} }
+    hostile_input: 'JSON.parse(''{...,"confidence":1e999,...}'')  -> confidence === Infinity'
+    proof: "validate(VERIFY_SCHEMA, infPayload).valid === true   // confidence = Infinity"
+    downstream_symptom: >-
+      JSON.parse('1e999') yields Infinity, which typeOf reports as 'number' and passes. confidence
+      has no min/max, so Infinity, -5, or 999 all validate. A downstream confidence>=threshold gate
+      is trivially gamed, and an Infinity reaching canonicalJson (receipt core) THROWS
+      (canonical.mjs:62) — a validated payload can crash the hasher. The validator subset lacks
+      numeric bounds entirely.
+    fix: |
+      # add minimum/maximum to validate.mjs KNOWN_KEYS + number branch, then:
+      confidence: { type: 'number', minimum: 0, maximum: 1 },
+      # (reject non-finite explicitly: if (!Number.isFinite(value)) errors.push(...))
+
+  - id: HD-7
+    pattern: J5
+    severity: MED
+    confidence: HIGH
+    file: lib/schemas.mjs
+    lines: "184, 187, 227"
+    title: Documented enums `kind` and `fetch_status` are unenforced free-text
+    quote: |
+      kind: { type: 'string', description: 'repo | docs | blog | hub | paper | tool | standard | release' },
+      fetch_status: { type: 'string', description: 'FULL | PARTIAL | FOOTER-ONLY | UNFETCHED' },
+    hostile_input: |
+      verify item with kind:'NONSENSE', fetch_status:'BOGUS'
+    proof: "validate(VERIFY_SCHEMA, {...kind:'NONSENSE',fetch_status:'BOGUS'...}).valid === true"
+    downstream_symptom: >-
+      Same class as HD-3: descriptions enumerate the legal values but no `enum` enforces them.
+      A branch keying on fetch_status==='UNFETCHED' / kind==='release' silently misclassifies a
+      typo'd or hostile status. version_sensitive is a boolean (safe), but these two decision
+      inputs are free-text.
+    fix: |
+      export const KINDS = Object.freeze(['repo','docs','blog','hub','paper','tool','standard','release'])
+      export const FETCH_STATUSES = Object.freeze(['FULL','PARTIAL','FOOTER-ONLY','UNFETCHED'])
+      # kind: { type:'string', enum:[...KINDS] }; fetch_status: { type:'string', enum:[...FETCH_STATUSES] }
+
+closed_confirmed:
+  - "J8 ReDoS: PATTERNS are author-fixed anchored hex classes; new RegExp(schema.pattern) never sees user input; normaliseExcerpt /\\s+/gu is linear."
+  - "J8 proto-pollution: JSON.parse makes __proto__ an own data prop caught by additionalProperties:false; validator additionalProperties uses a Set; no user value becomes a dynamic object key in either file."
+  - "anyOf void-identity (validate.mjs:97-106): re-walks correctly; branch spread cannot bypass additionalProperties; verified fact_id-OR-source_url enforced."
+  - "R2/R13/R16/R36 fabricated-fact-id / void-shape / cell-confusion / support-vs-existence: present and correct (auditNegativeControl EXISTENCE vs RELEVANCE split holds)."

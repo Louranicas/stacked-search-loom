@@ -1,0 +1,128 @@
+hunter: HUNTER-X
+lens: cross-cutting-whole-loom (lib/*.mjs + stacked-search-loom.js + package.json)
+session: ssl2-bughunt-S1010921
+sha: d64db3b68fddf6ee390c099692fa03a455900231
+ts: 2026-07-26T17:08:05Z
+scope_note: >
+  Pattern hunt across the tree, NOT per-file. Prototype-pollution is thoroughly
+  defended (null-proto cores + hasOwnProperty everywhere). No child_process/exec/eval/
+  dynamic-import/Date.now/Math.random in lib. AC-5 determinism holds: fetched_at is in
+  VOLATILE_FACT_FIELDS and carved out of factCore/evidenceHash.
+
+regression_confirmations:
+  - id: R23-content_sha256-from-body
+    status: STAYS-CLOSED
+    evidence: "run.mjs:257 createHash('sha256').update(body) computed from fetched body; res.content_sha256 only cross-checked, never trusted (run.mjs:258-266)."
+  - id: R24-runId-path-traversal
+    status: STAYS-CLOSED
+    evidence: "run.mjs:190-202 validates injected runId (/^[A-Za-z0-9._-]+$/, reject . .. .tmp-), plus resolvePath containment run.mjs:565-571, plus refuse-collision-not-delete run.mjs:576-581. Belt+suspenders."
+
+supply_chain:
+  zero_dep_claim: VERIFIED
+  evidence: "No package.json / lockfile anywhere in tree; every import is a node: builtin (crypto/fs/path/http/util); zero dynamic import() of caller paths."
+  hygiene_note: "No package.json means no engines pin and no integrity manifest. bin/ssl2-run.mjs uses top-level await + ESM — assumes modern Node (>=14.8). LOW: pin an engines floor if this ships."
+
+findings:
+  - id: HX-1
+    class: RESOURCE/DoS + write/read-budget-asymmetry
+    severity: MEDIUM
+    confidence: HIGH   # structural, source-proven
+    file: lib/run.mjs
+    lines: "225-301, 257, 273-275, 584-585"
+    quote: |
+      const body = typeof res.body === 'string' ? res.body : ''
+      const computedHash = createHash('sha256').update(body, 'utf8').digest('hex')
+      ...
+      const normBody = normaliseExcerpt(body)
+      ...
+      writeFileSync(join(tmpDir,'facts.jsonl'), ledger.facts().map((f)=>JSON.stringify(f)).join('\n')...)
+    detail: >
+      stack.mjs enforces the FULL budget suite on INGESTION (PARSE_BUDGETS: RECEIPT_BYTES 1MiB,
+      FACTS_BYTES 32MiB, VOID_BYTES 8MiB, LINE_BYTES 64KiB, MAX_FACTS 50000, MAX_VOIDS 50000,
+      HASH_CEILING 64MiB via hashFileBounded). The RUNTIME runner enforces NONE of them: run.mjs
+      never references PARSE_BUDGETS (the only 'MAX_FACTS' token, run.mjs:322, is a COMMENT). The
+      fetch loop iterates the whole caller/network-supplied plan with no cap; each fetched body is
+      fully buffered, normaliseExcerpt'd (substring scan over unbounded body) and sha256'd with no
+      HASH_CEILING; voidRegister is unbounded; facts.jsonl/void.jsonl are written whole.
+    exploit: >
+      (a) Memory DoS: a hostile/large source body returned by a live fetchImpl is fully buffered +
+      hashed with no ceiling (latent today because the only in-tree fetchImpl is offlineFetch over
+      hardcoded FIXTURES; escalates to HIGH the moment a network fetchImpl is wired). (b) Write/read
+      asymmetry: a plan of >50000 items, or a body pushing facts.jsonl past 32MiB, mints a run
+      directory that openUpstream/canStack then REFUSE with E_BUDGET_EXCEEDED (stack.mjs:486,514) —
+      a sealed run that can never be stacked, the composition contract enforced on one side only.
+    symptom: "OOM / unbounded CPU on a large source; or a valid-looking run dir that every downstream stack refuses."
+    fix: >
+      In runMission, before the fetch loop cap plan.length and voidRegister.length to
+      PARSE_BUDGETS.MAX_FACTS/MAX_VOIDS (import from stack.mjs), and reject/void any res.body whose
+      Buffer.byteLength exceeds a body ceiling (e.g. LINE_BYTES*plan or FACTS_BYTES) BEFORE hashing.
+      One shared budget module read by both the mint side and the ingest side closes the asymmetry.
+
+  - id: HX-2
+    class: RESOURCE/DoS - unbounded JSON.parse of untrusted size (budget asymmetry)
+    severity: MEDIUM
+    confidence: HIGH   # runtime-proven below
+    file: lib/receipt.mjs
+    lines: "547, 554"
+    quote: |
+      raw = readFileSync(path, 'utf8')
+      ...
+      parsed = JSON.parse(raw)
+    detail: >
+      verifyReceipt reads and JSON.parses receipt.json with NO byte budget, while stack.mjs reads the
+      IDENTICAL file through readWithinBudget(receiptPath, PARSE_BUDGETS.RECEIPT_BYTES=1MiB)
+      (stack.mjs:464) — refusing over-budget BEFORE reading. Two readers of the same artifact, only
+      one bounded; verifyReceipt contradicts the module ecosystem's own declared 1MiB receipt ceiling.
+    exploit: "verifyReceipt() on an untrusted/oversized run-dir receipt.json → unbounded read+parse → memory pressure/OOM."
+    runtime_proof: >
+      Wrote a valid-JSON receipt.json of 1,300,073 bytes (over the 1MiB RECEIPT_BYTES ceiling).
+      receipt.verifyReceipt returned reason 'core_hash_mismatch' — meaning it read, parsed AND hashed
+      the entire 1.3MB payload with no budget refusal. A budgeted reader would have refused
+      E_BUDGET_EXCEEDED before reading. Asymmetry demonstrated live.
+    symptom: "verifyReceipt buffers arbitrarily large receipt files; no E_BUDGET_EXCEEDED short-circuit."
+    fix: >
+      Route verifyReceipt's read through the same budgeted reader stack.mjs uses (export/share
+      readWithinBudget), refusing >RECEIPT_BYTES before readFileSync — one receipt-read budget, one place.
+
+  - id: HX-3
+    class: INJECTION/SSRF-latitude
+    severity: LOW
+    confidence: MED
+    file: lib/receipt.mjs
+    lines: "695-728"
+    quote: |
+      origin = new URL(String(url))
+      if (origin.protocol !== 'http:') return fail('unsupported_protocol')
+      ... hostname: origin.hostname, port: origin.port === '' ? 80 : Number(origin.port)
+    detail: >
+      Caller-supplied ledgerUrl reaches node:http.request with NO host/port allowlist. Blast radius
+      is limited (http-only, path forced to fixed LEDGER_PATH, response body capped at
+      MAX_LEDGER_BODY_BYTES) and ledgerUrl is operator config not fetched content — hence LOW — but
+      an operator-influenced or config-poisoned ledgerUrl can POST run metadata to any internal
+      host:port (e.g. 169.254.169.254, localhost services).
+    fix: "Allowlist ledger host:port (or require an explicit opt-in for non-loopback) before request()."
+
+  - id: HX-4
+    class: INJECTION/ReDoS (defense-in-depth, not currently reachable)
+    severity: LOW
+    confidence: MED
+    file: lib/validate.mjs, lib/facts.mjs
+    lines: "validate.mjs:146, facts.mjs:224"
+    quote: |
+      if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
+      if (typeof spec.pattern === 'string' && !new RegExp(spec.pattern).test(v)) {
+    detail: >
+      Generic validators compile schema.pattern into a live RegExp. Today every pattern is a hardcoded
+      constant (PATTERNS.FACT_ID/SHA256 — anchored, linear), so NOT externally reachable. But validate()
+      is a public export with no guard preventing a future/derived schema from carrying an
+      attacker-influenced 'pattern' (arbitrary-regex + ReDoS). Flagged so the invariant is explicit.
+    fix: "Restrict pattern to a vetted allowlist of named patterns, or pre-compile schema RegExps once at authoring time and forbid runtime-supplied pattern strings."
+
+seal:
+  verdict: PASS-no-new-critical-or-high
+  blocking: none
+  rationale: >
+    Cross-cutting lens found no new Critical/High. R23/R24 confirmed still closed. Zero-dep claim
+    verified. Two MEDIUM DoS/budget-asymmetry items (HX-1 runner uncapped mint path, HX-2 unbudgeted
+    verifyReceipt read) + two LOW register items. HX-1 ESCALATES to HIGH if a live network fetchImpl
+    is ever wired to runMission — flag for the seat that lands it.
