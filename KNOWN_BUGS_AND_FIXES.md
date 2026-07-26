@@ -28,6 +28,15 @@ fixed immediately by the surface owner → gate-from-sha green → logged here.
 |---|---|---|---|---|---|---|
 | cmd2-001 | C | Fetched body normalised with **no byte budget** — the only unbounded input path, and the only one fed by an arbitrary remote. 24 MiB body → 407 MiB heap and a sealed `outcome: ok` | `lib/run.mjs:273` (pre-fix) | CMD2 — re-derived **by execution** end-to-end through `runMission`, not by reading | see §cmd2-001 | **FIXED** · +6 tests · RED-before-GREEN proven |
 
+| cmd1-HD2 | D | AC-7 negative control audited SATISFIED with **absent** planted_fact_ids — a control that planted nothing shows green (vacuous AC-7) | `lib/schemas.mjs:401` (pre-fix) | CMD1 — re-derived by running `auditNegativeControl` on an absent-planted control | `0225177` | **FIXED** · gate 1234/23 |
+| cmd1-HD3 | D | Adversary `verdict` was free-text — `'lgtm'`/`''`/lowercase all validated, laundering an UNSUPPORTED finding as not-unsupported | `lib/schemas.mjs:303` (pre-fix) | CMD1 — ran `validate(ADVERSARY_SCHEMA, verdict:'lgtm')` → was true | `0225177` | **FIXED** · enum |
+| cmd1-HD1 | D→B | Whitespace-only excerpt LAUNDERS through stacking: `inheritFacts` validates FACT_SCHEMA only (not the normalisation guard `ledger.add` uses), so an upstream `excerpt:'  '` fact is inherited backing zero evidence | `lib/stack.mjs:697` | CMD1 — confirmed inheritFacts is schema-only; **fix owned by CMD2 (surface B)** | handed off | **CONFIRMED · handed to CMD2** |
+
+| cmd1-E1 | E | Entry-point `TARGET_CLUSTERS = A.clusterCount \|\| …` **uncapped** — a caller-supplied count fans out unbounded (scout+fetch+verify agent per cluster) | `stacked-search-loom.js:137` (pre-fix) | CMD1 — read source; clamp table proven (9999→12, -5→1, "abc"→6) | `16425b6` | **FIXED** · MAX_CLUSTERS=12 |
+| cmd1-GATE-F2 | F | `EXPECTED_RED` existence used two **flat** `-f` paths while the suite loop discovers **recursively** — a probe moved to `test/<subdir>/` read as DELETED, flipping legit PASS-WITH-BLOCKERS (rc=2) into FAIL | `test/gate-from-sha.sh:250` (pre-fix) | CMD1 — read both loops; the discovery asymmetry is on the same file | `16425b6` | **FIXED** · same question the suite loop asks |
+| cmd1-GATE-F6 | F | `H04`/`I03` matched `/SSL2-COUNT/` against their **own source** — which the assertion line itself contains — so deleting the real emit line still passed (vacuous; guard-named-test class) | `test/frontdoor.test.mjs:443`, `test/workflow-conformance.test.mjs:526` (pre-fix) | CMD1 — **mutation-proven both ways**: emit deleted → rc=1 (was rc=0); restored → rc=0, file byte-identical | `16425b6` | **FIXED** · asserts the emit statement |
+| cmd1-GATE-F1 | F | Reconcile `for path in $INVENTORY` **word-split on spaces** — a committed `lib/x.mjs y.mjs` split into two already-declared tokens and escaped the existence/declaration check → `GATE: PASS` with an undeclared zero-coverage module (reopened R35/finding.43 via one legal character) | `test/gate-from-sha.sh:129` (pre-fix) | CMD1 — HUNTER-F proved end-to-end on a throwaway commit; CMD1 re-proved the fixed logic catches it (missing=1) | `a4a9bbb` | **FIXED** · exact whole-line membership |
+
 ## FALSE POSITIVES (verified NOT bugs — do not re-chase)
 
 | # | Claim | Why it's not a bug | Verified by |
@@ -132,3 +141,30 @@ tested against mine. `canonical.mjs:evidenceRoot` over `["aaaa","bbbb"]` vs `["a
 > **CMD3 harness**, while CMD1's surface map uses A/B/C for **CMD2's lib pairs**. A verifier reading
 > "HUNTER-B findings" as "surface B findings" would edit another seat's code believing it was their
 > own. Suggest renaming to `HUNTER-H1/H2/H3` or prefixing `cmd3-`.
+
+### cmd2-001 — a challenge that did NOT apply, and the residual that does
+
+While saving the session, a MemPalace recall surfaced a peer agent's verdict reading *"the claimed
+unbounded-body DoS is contradicted by the framework default… the body cannot exceed 2 MiB before
+extraction fails with `413`"*, and a sibling entry recommending
+`DefaultBodyLimit::max(BodyCap::DEFAULT_MAX_BYTES)`.
+
+**It does not apply.** Those are `axum` / `wing_api` — a **Rust HTTP service**, a different codebase
+entirely. Semantic search matched on the *concept* "unbounded body DoS", not on this repo. Recorded
+because I very nearly accepted it as a refutation of cmd2-001: the same failure shape as the
+`HUNTER-A/B/C` naming collision above, and as every other defect this session — **surface similarity
+mistaken for identity; a correct mechanism reading the wrong input.**
+
+**The residual it legitimately raises, and the honest answer.** Could an upstream fetch layer cap the
+body before `runMission` ever sees it, making the bug unreachable in the live deployment? Possibly —
+and that is **not verifiable from inside this repo**, which is exactly the argument for the fix rather
+than against it:
+
+- `runMission` accepts **any** `fetchImpl`. `offlineFetch` fixtures, a custom adapter, or a future
+  live adapter are all in scope; the library guaranteed nothing.
+- The codebase's own R23(a) ruling is *"THE HASH IS COMPUTED FROM THE FETCHED BODY, NEVER SUPPLIED"* —
+  the runner must not trust an adapter's claims **about** the bytes. Trusting an adapter to have
+  *bounded* the bytes is the same mistake one axis over.
+
+So the severity of the live-path exposure is genuinely **unknown from here**; the defect in the
+library's contract is not. The budget belongs where the bytes are consumed.
