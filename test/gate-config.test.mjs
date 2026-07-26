@@ -445,6 +445,41 @@ test('E18 the gate reports a total of 0 for no suites only by FAILING, never pas
   assert.notEqual(g.rc, 0, 'zero suites is not a clean run')
 })
 
+test('E19 ZEN finding.45 — a path MENTIONED in a notes cell does not count as declared', () => {
+  // The bypass: `grep -qF "$path"` searched the WHOLE map, so a module with no row and no suite passed
+  // if its path appeared anywhere — including another row's free-text notes. Zen added src/sneaky.mjs,
+  // mentioned it in a note, and got PASS with missing=0. THIRD substring fail-open in this one script
+  // (EXPECTED_RED, the suite lookup, this), which is why the rule is worth stating: A MEMBERSHIP TEST
+  // WRITTEN AS A SUBSTRING SEARCH IS NOT A MEMBERSHIP TEST. Prose is not a declaration.
+  const g = gateWith((d) => {
+    mkdirSync(join(d, 'src'), { recursive: true })
+    writeFileSync(join(d, 'src', 'sneaky.mjs'), 'export const s = 1\n')
+    writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+      MAP(`${ROW.replace(/\|$/, '')} see also src/sneaky.mjs |\n${GATEROW}`))
+  })
+  assert.notEqual(g.rc, 0, g.out.slice(-400))
+  assert.match(g.out, /UNDECLARED MODULE: src\/sneaky\.mjs/)
+})
+
+test('E20 the refusal explains that a notes mention is prose, not a declaration', () => {
+  const g = gateWith((d) => {
+    mkdirSync(join(d, 'src'), { recursive: true })
+    writeFileSync(join(d, 'src', 'sneaky.mjs'), 'export const s = 1\n')
+  })
+  assert.match(g.out, /prose, not a declaration/)
+})
+
+test('E21 a module declared in its OWN module cell is accepted (not over-refused)', () => {
+  // The mirror of E19: tightening membership must not start rejecting genuine declarations.
+  const g = gateWith((d) => {
+    mkdirSync(join(d, 'src'), { recursive: true })
+    writeFileSync(join(d, 'src', 'sneaky.mjs'), 'export const s = 1\n')
+    writeFileSync(join(d, 'docs', 'TEST_MAP.md'),
+      MAP(`${ROW}\n${GATEROW}\n| \`src/sneaky.mjs\` | \`test/widget.test.mjs\` | 60 | declared properly |`))
+  })
+  assert.equal(/UNDECLARED MODULE: src\/sneaky\.mjs/.test(g.out), false, g.out.slice(-300))
+})
+
 const total = passed + failed
 console.log(`\nSSL2-COUNT ${total}`)
 console.log(`gate-config.test.mjs — TESTS=${total} PASSED=${passed} FAILED=${failed}`)

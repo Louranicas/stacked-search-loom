@@ -71,9 +71,30 @@ if [ -z "$INVENTORY" ]; then
   echo "  INVENTORY EMPTY — git ls-tree found no module-like file in $RESOLVED; refusing to call that clean"
   missing=$((missing + 1))
 fi
+# THE DECLARED SET IS PARSED FROM THE MODULE CELL, NOT GREPPED OUT OF THE WHOLE FILE.
+#
+# ZEN finding.45. This was `grep -qF "$path" docs/TEST_MAP.md` — a substring search over the ENTIRE map.
+# So a module with NO row and NO suite counted as declared if its path was MENTIONED ANYWHERE, including
+# inside another row's free-text notes cell. Zen's mutation: add `src/sneaky.mjs`, mention it in a note,
+# gate PASS 1184/23 with missing=0. Reproduced before fixing: UNDECLARED lines = 0.
+#
+# THIRD SUBSTRING FAIL-OPEN IN THIS ONE SCRIPT — EXPECTED_RED matched any substring of a listed probe
+# name, the suite/module lookup grepped the whole map, and now this. The pattern is worth naming because I
+# keep re-committing it: A MEMBERSHIP TEST WRITTEN AS A SUBSTRING SEARCH IS NOT A MEMBERSHIP TEST. Prose
+# is not a declaration, and a notes column is prose.
+#
+# Column 2 of a table row is the module cell; its first backticked token is the path. Nothing outside that
+# cell can now declare anything.
+DECLARED_MODULES="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" \
+  | awk -F'|' '{print $2}' \
+  | /usr/bin/grep -oE '`[^`]+`' \
+  | tr -d '`')"
 for path in $INVENTORY; do
-  if ! /usr/bin/grep -qF "$path" "$WORK/docs/TEST_MAP.md" 2>/dev/null; then
-    echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md row"
+  found=0
+  for decl in $DECLARED_MODULES; do [ "$decl" = "$path" ] && found=1 && break; done
+  if [ "$found" -eq 0 ]; then
+    echo "  UNDECLARED MODULE: $path exists in $RESOLVED but has no docs/TEST_MAP.md module-cell row"
+    echo "      (a mention in a notes cell is prose, not a declaration — Zen finding.45)"
     missing=$((missing + 1))
   fi
 done
@@ -386,7 +407,10 @@ while IFS= read -r row; do
     echo "  $m -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
     below=$((below + 1))
   else
-    shared="$(/usr/bin/grep -cF "$(basename "$suite")" "$WORK/docs/TEST_MAP.md")"
+    # Counted from SUITE CELLS (column 3), not grepped file-wide: the same substring weakness Zen
+    # finding.45 found in the module direction would have inflated this label from prose.
+    shared="$(/usr/bin/grep -E '^\| *`' "$WORK/docs/TEST_MAP.md" | awk -F'|' '{print $3}' \
+      | /usr/bin/grep -cF "$(basename "$suite")")"
     if [ "$shared" -gt 1 ]; then
       printf '  %-24s -> %-26s %s tests  [SHARED x%s — M5 residual]\n' "$m" "$(basename "$suite")" "$sn" "$shared"
     else
