@@ -15,9 +15,9 @@ which is the staleness class this whole sprint has been chasing.
 | `lib/receipt.mjs` | `test/receipt.test.mjs` | 118 | `finalOutcome` chokepoint, core/envelope split, fail-soft ledger POST |
 | `lib/schemas.mjs` | `test/schemas.test.mjs` | 114 | stage contracts + AC-7 negative-control contract; shared with `validate.mjs` |
 | `lib/validate.mjs` | `test/schemas.test.mjs` | *(same 114)* | **No 1:1 suite by design.** Groups A + A15b–e test the validator directly; it exists only to enforce the schemas, so contract and enforcer are tested together against one payload corpus. Splitting would duplicate every fixture. |
-| `lib/stack.mjs` | `test/stack.test.mjs` | 143 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
-| `lib/relevance.mjs` | `test/relevance.test.mjs` | 68 | AC-7 runtime relevance gate, 2-of-3 consensus, injected judges |
-| `lib/run.mjs` | `test/run.test.mjs` | 75 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it |
+| `lib/stack.mjs` | `test/stack.test.mjs` | 160 | composition contract, anti-laundering, CRIT-3 upstream void ingestion, A-9 address verify |
+| `lib/relevance.mjs` | `test/relevance.test.mjs` | 93 | AC-7 runtime relevance gate, 2-of-3 consensus, injected judges |
+| `lib/run.mjs` | `test/run.test.mjs` | 102 | **THE RUNNER.** Closes AC-1.a/b/c, AC-2, AC-4, AC-5, AC-6, AC-7 BEHAVIOURALLY — everything before it proved the contract carried evidence; only an end-to-end run proves the runtime threads it |
 | `lib/canonical.mjs` | `test/crosslane.test.mjs` | 61 | SSOT: canonicalJson · OUTCOME_SEVERITY · normaliseExcerpt · evidenceRoot · receipt accessors — plus cross-seam conformance |
 | *(cross-version)* | `test/ac.mjs` | 4 GREEN | AC-0 discrimination harness (v1 vs v2), not unit coverage. 1 row is PROXY and excluded. |
 | *(adversarial)* | `test/adverse.test.mjs` | 19 rows | **Zen's probe, vendored.** Currently **0 defects / 19**. Merge-blocking per R16. |

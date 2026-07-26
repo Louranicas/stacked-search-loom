@@ -36,6 +36,32 @@ const FIX = {
   [U2]: { body: 'kubernetes requests are used for scheduling; requests are not limits at runtime' },
 }
 const PANEL = () => [FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap]
+/**
+ * The NAMED AC-7 panel — three STRUCTURALLY DISTINCT seats, which is what makes 2-of-3 mean anything.
+ *
+ * `PANEL()` above is `[tokenOverlap, tokenOverlap, tokenOverlap]`: one judge three times. It stays, but
+ * only for the tests that deliberately probe the ANONYMOUS door — it was the default for this whole
+ * suite, so every `ok` this suite ever asserted was produced by a one-judge panel presented as three.
+ * Calibrated so the substantive judge casts the deciding vote either way: a genuine claim gets
+ * tokenOverlap+alwaysSupport = 2 ⇒ admitted; an irrelevant plant gets alwaysSupport alone = 1 ⇒ rejected.
+ */
+const NAMED = () => ({
+  synthesizer: FIXTURE_JUDGES.tokenOverlap,
+  adversary: FIXTURE_JUDGES.alwaysRefuse,
+  independent_auditor: FIXTURE_JUDGES.alwaysSupport,
+})
+/** A plant sharing no 4+-character token with any fixture excerpt, so relevance must reject it. */
+const CONTROL = { claim: 'marsupial migration follows seasonal rainfall', cite: 'irrelevant' }
+/**
+ * A NAMED panel that refuses everything — for the R2 ruling that adversarial pruning is the machinery
+ * working, not a failure. Three DISTINCT functions rather than `alwaysRefuse` three times, because the
+ * strict door refuses a duplicated seat and it is right to: one judge cannot constitute a 2-of-3.
+ */
+const NAMED_REFUSING = () => ({
+  synthesizer: () => ({ supports: false, why: 'fixture synthesizer: finds no support' }),
+  adversary: () => ({ supports: false, why: 'fixture adversary: refuses' }),
+  independent_auditor: () => ({ supports: false, why: 'fixture auditor: refuses' }),
+})
 const SUPPORTIVE = () => [FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport]
 const REFUSING = () => [FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse, FIXTURE_JUDGES.alwaysRefuse]
 const scratch = () => mkdtempSync(join(tmpdir(), 'ssl2-run-'))
@@ -43,18 +69,34 @@ const PLAN = [
   { url: U1, cluster: 'docs', claim: 'zellij supports paneid addressed actions', excerpt: 'dump-screen accepts --pane-id' },
   { url: U2, cluster: 'docs', claim: 'kubernetes requests do not prove utilization', excerpt: 'requests are not limits' },
 ]
-const mission = (over = {}) => ({
-  mission: 'map zellij pane addressing',
-  clusters: [{ key: 'docs', queries: ['zellij pane id'] }],
-  fetchImpl: offlineFetch(FIX),
-  judges: PANEL(),
-  plan: PLAN,
-  outDir: scratch(),
-  offline: true,
-  now: () => '2026-01-01T00:00:00.000Z',
-  runId: 'R',
-  ...over,
-})
+/**
+ * The DEFAULT fixture is now the SANCTIONED path: named seats + a negative control. It used to be an
+ * anonymous one-judge panel and no control, so the suite's baseline was a configuration that cannot
+ * satisfy AC-7 — and 82 of 85 tests passed anyway because they asserted on other things. A default
+ * fixture is a statement about what normal looks like; if it cannot earn `ok`, neither can a reader.
+ *
+ * Overriding `judges` or `negativeControl` opts back out, which is how the door-comparison tests below
+ * probe the anonymous path. `judges` and `seats` are mutually exclusive at the runner, so an explicit
+ * `judges` override REMOVES the default `seats` rather than colliding with it.
+ */
+const mission = (over = {}) => {
+  const has = (k) => Object.prototype.hasOwnProperty.call(over, k)
+  const m = {
+    mission: 'map zellij pane addressing',
+    clusters: [{ key: 'docs', queries: ['zellij pane id'] }],
+    fetchImpl: offlineFetch(FIX),
+    seats: NAMED(),
+    negativeControl: CONTROL,
+    plan: PLAN,
+    outDir: scratch(),
+    offline: true,
+    now: () => '2026-01-01T00:00:00.000Z',
+    runId: 'R',
+    ...over,
+  }
+  if (has('judges')) delete m.seats
+  return m
+}
 
 // ═══ A. the run completes and writes a well-formed directory ═══════════════════════════════════
 let base
@@ -286,7 +328,10 @@ await atest('E05 AC-2 an unreachable source lands in the void register, never si
 })
 await atest('E06 R2 adjudicated-only (claims pruned on the merits) still permits ok', async () => {
   // Normal adversarial pruning must NOT read as failure — the ruling that keeps the adversary usable.
-  const r = await runMission(mission({ runId: 'E06', judges: REFUSING() }))
+  // NAMED seats: with the anonymous door this test measured R2 through a configuration that could not
+  // satisfy AC-7 anyway, so `ok` was being asserted for a run that had two independent reasons not to
+  // earn it. Isolating R2 requires the OTHER conditions to be satisfied.
+  const r = await runMission(mission({ runId: 'E06', seats: NAMED_REFUSING() }))
   assert.ok((r.receipt.core.gates.adjudicated || 0) > 0, 'nothing was adjudicated')
   assert.equal(r.receipt.core.gates.fabricated || 0, 0)
   assert.equal(r.outcome, 'ok', `adjudication alone must not fail the run (got ${r.outcome})`)
@@ -561,6 +606,151 @@ await atest('A02k CRITICAL-3 regression: the stack decision is recorded even whe
   assert.ok(d, 'a refused upstream must still leave a stack_decision')
   assert.ok(d.refused || d.cap, 'it must say WHAT was refused or at what cap')
   assert.notEqual(child.outcome, 'ok')
+})
+
+// ═══ Z. zen.28 + R26(c) — THE STRICT ADMISSION DOOR AND THE RECORDED CONTROL ═══════════════════
+// `admitClaimsProduction` existed, was tested, and NOTHING CALLED IT. The runner drove the permissive
+// door, so an anonymous panel sealed `ok` while the receipt implied AC-7's 2-of-3 NAMED policy. And the
+// control was optional, so a run that never tested its own relevance gate also sealed `ok`.
+
+await atest('Z28a an ANONYMOUS panel cannot seal ok', async () => {
+  const r = await runMission(mission({ runId: 'Z28a', judges: PANEL() }))
+  assert.notEqual(r.outcome, 'ok', 'an undemonstrated AC-7 policy must not produce the outcome that claims it')
+  assert.equal(OUTCOMES.includes(r.outcome), true, 'and the outcome must stay inside the closed enum')
+})
+
+await atest('Z28b the anonymous door is recorded in the HASHED core, not the envelope', async () => {
+  // In the envelope an auditor could rewrite "anonymous" to "named_2_of_3" without breaking the seal,
+  // which is the same as not recording it at all.
+  const r = await runMission(mission({ runId: 'Z28b', judges: PANEL() }))
+  assert.equal(r.receipt.core.admission.door, 'anonymous')
+  assert.equal(r.receipt.core.admission.ac7_demonstrated, false)
+  assert.equal(r.receipt.core.admission.seats, null, 'an anonymous panel has no seat names to report')
+  assert.equal(r.receipt.envelope?.admission, undefined, 'the policy must not live in the tamperable region')
+})
+
+await atest('Z28c the shortfall is a GATE, so it routes through the outcome chokepoint', async () => {
+  // Not an inline branch: it must be censused and appear in the receipt's own gate detail like any other.
+  const r = await runMission(mission({ runId: 'Z28c', judges: PANEL() }))
+  const detail = r.receipt.core.gate_detail?.stage_failures ?? []
+  assert.ok(detail.some((d) => /ANONYMOUS door/.test(d.detail ?? '')), 'the shortfall must be an auditable gate entry')
+  assert.ok((r.receipt.core.gates.stage_failures || 0) > 0, 'and it must be counted in the census')
+})
+
+await atest('Z28d NAMED seats seal ok and record the satisfied policy', async () => {
+  const r = await runMission(mission({ runId: 'Z28d' }))
+  assert.equal(r.outcome, 'ok', `the sanctioned path must be able to earn ok (got ${r.outcome})`)
+  assert.equal(r.receipt.core.admission.door, 'named_2_of_3')
+  assert.equal(r.receipt.core.admission.ac7_demonstrated, true)
+  assert.deepEqual(r.receipt.core.admission.seats, ['synthesizer', 'adversary', 'independent_auditor'])
+})
+
+await atest('Z28e passing BOTH seats and judges is refused', async () => {
+  // Two panels means the receipt cannot say which one admitted a claim.
+  await assert.rejects(
+    () => runMission({ ...mission({ runId: 'Z28e' }), seats: NAMED(), judges: PANEL() }),
+    /EITHER `seats`.*OR `judges`/s,
+  )
+})
+
+await atest('Z28f seats with the WRONG names are refused by the strict door', async () => {
+  await assert.rejects(
+    () => runMission(mission({ runId: 'Z28f', seats: { a: () => ({ supports: true }), b: () => ({ supports: true }), c: () => ({ supports: true }) } })),
+    /seats must be EXACTLY/,
+  )
+})
+
+await atest('Z28g a MISSING seat is refused (a panel of two is not 2-of-3)', async () => {
+  const s = NAMED(); delete s.independent_auditor
+  await assert.rejects(() => runMission(mission({ runId: 'Z28g', seats: s })), /seats must be EXACTLY/)
+})
+
+await atest('Z28h DUPLICATE seat functions are refused THROUGH the capture wrapper', async () => {
+  // THE SUBTLE ONE. The runner wraps each seat to capture judge requests, and a wrapper is a fresh
+  // function object — so one judge in three seats becomes three distinct functions and the independence
+  // check passes on a panel of one. Verified directly: raw gives 1 distinct, wrapped gives 3. The door
+  // resolves through JUDGE_IDENTITY so decoration cannot blind it.
+  const one = FIXTURE_JUDGES.tokenOverlap
+  await assert.rejects(
+    () => runMission(mission({ runId: 'Z28h', seats: { synthesizer: one, adversary: one, independent_auditor: one } })),
+    /the SAME function/,
+  )
+})
+
+await atest('Z28i judge REQUESTS are still captured on the strict path (AC-1.c survives)', async () => {
+  const r = await runMission(mission({ runId: 'Z28i' }))
+  assert.ok(r.judge_requests.length > 0, 'the strict door must not cost the evidence capture')
+  assert.ok(r.judge_requests.every((q) => q.facts_supplied.length > 0), 'every request must carry facts')
+})
+
+await atest('Z28j on the strict path requests are labelled with the SEAT NAMES', async () => {
+  // `judge-0` cannot be audited against a policy expressed in seat names.
+  const r = await runMission(mission({ runId: 'Z28j' }))
+  const labels = new Set(r.judge_requests.map((q) => q.judge))
+  for (const seat of ['synthesizer', 'adversary', 'independent_auditor']) {
+    assert.ok(labels.has(seat), `no request was attributed to '${seat}' — got ${[...labels].join(', ')}`)
+  }
+})
+
+await atest('Z28k rewriting admission.door in a sealed receipt BREAKS the seal', async () => {
+  const r = await runMission(mission({ runId: 'Z28k', judges: PANEL() }))
+  const p = join(r.dir, 'receipt.json')
+  const rec = JSON.parse(readFileSync(p, 'utf8'))
+  assert.equal(rec.core.admission.door, 'anonymous')
+  rec.core.admission.door = 'named_2_of_3'
+  rec.core.admission.ac7_demonstrated = true
+  writeFileSync(p, JSON.stringify(rec))
+  assert.equal(verifyReceipt(r.dir).ok, false, 'promoting the door must not be possible without detection')
+})
+
+await atest('R26c-1 an ABSENT control is recorded as an explicit fact, not a missing key', async () => {
+  // `...(negative_control ? {negative_control} : {})` made "no control" indistinguishable from "the
+  // record was stripped" — a reader had to interpret an absence.
+  const r = await runMission(mission({ runId: 'R26c1', negativeControl: null }))
+  assert.notEqual(r.receipt.core.negative_control, undefined, 'the field must ALWAYS be present')
+  assert.equal(r.receipt.core.negative_control.run, false)
+  assert.match(r.receipt.core.negative_control.reason, /no control was requested/)
+})
+
+await atest('R26c-2 a run that never tested its relevance gate cannot seal ok', async () => {
+  const r = await runMission(mission({ runId: 'R26c2', negativeControl: null }))
+  assert.notEqual(r.outcome, 'ok', 'AC-7 asks the run to DEMONSTRATE the gate; never trying is not demonstrating')
+  const detail = r.receipt.core.gate_detail?.stage_failures ?? []
+  assert.ok(detail.some((d) => d.stage === 'negative_control'), 'the missing control must be an auditable gate')
+})
+
+await atest('R26c-3 the skip reason distinguishes not-requested from no-judges', async () => {
+  // Collapsing them would hide a CALLER'S CHOICE inside a property of the run.
+  const r = await runMission(mission({ runId: 'R26c3', judges: [], negativeControl: CONTROL }))
+  assert.equal(r.receipt.core.negative_control.run, false)
+  assert.match(r.receipt.core.negative_control.reason, /no judges/)
+})
+
+await atest('R26c-4 a FAILED control still forces not-ok (R24 regression)', async () => {
+  // The plant shares tokens with a real fact, so a supportive panel ADMITS it — proving the gate absent.
+  const r = await runMission(mission({
+    runId: 'R26c4',
+    seats: { synthesizer: () => ({ supports: true, why: 'a' }), adversary: () => ({ supports: true, why: 'b' }), independent_auditor: () => ({ supports: true, why: 'c' }) },
+    negativeControl: { claim: 'anything at all', cite: 'irrelevant' },
+  }))
+  assert.notEqual(r.outcome, 'ok', 'a control that proved the gate missing must fail the run')
+  assert.ok((r.receipt.core.gates.refusals || 0) > 0, 'and it must land in refusals, the blocking gate')
+})
+
+await atest('R26c-5 a PASSING control is recorded with its result, not just its existence', async () => {
+  const r = await runMission(mission({ runId: 'R26c5' }))
+  const nc = r.receipt.core.negative_control
+  assert.notEqual(nc.run, false, 'a control that ran must not be recorded as skipped')
+  assert.equal(nc.rejected, true, 'the plant must have been rejected')
+  assert.equal(r.outcome, 'ok', 'a working gate must not be punished for working')
+})
+
+await atest('R26c-6 with NO admitted claims an absent control does not gate', async () => {
+  // There is no evidenced output whose relevance would need demonstrating, so the gate would be noise.
+  const r = await runMission(mission({ runId: 'R26c6', seats: NAMED_REFUSING(), negativeControl: null }))
+  const detail = r.receipt.core.gate_detail?.stage_failures ?? []
+  assert.equal(detail.some((d) => d.stage === 'negative_control'), false,
+    'gating a run with nothing to protect trains readers to ignore the gate')
 })
 
 const total = passed + failed

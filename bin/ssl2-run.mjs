@@ -63,8 +63,27 @@ const PLAN = [
   },
 ]
 
-/** The three NAMED production seats. Distinct functions — three references to one judge is one judge. */
-const SEATS = [FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.tokenOverlap]
+/**
+ * The three NAMED AC-7 seats, passed to `runMission` as `seats` so admission goes through the STRICT
+ * door (`admitClaimsProduction`): exactly these three names, 2-of-3, no duplicate seat functions.
+ *
+ * THE COMMENT USED TO LIE. This was an ARRAY `[tokenOverlap, alwaysSupport, tokenOverlap]` described as
+ * "three NAMED production seats. Distinct functions — three references to one judge is one judge." It
+ * was neither named nor distinct: `tokenOverlap` appeared twice, so the front door had been driving a
+ * two-judge panel presented as three seats, and the array form meant the strict door was never consulted
+ * at all. Wiring the strict door is what surfaced it — the check refused this panel immediately.
+ *
+ * CALIBRATION. These are FIXTURES, not production judges, and the composition is deliberate: the
+ * substantive judge holds the deciding vote in both directions. A genuine claim gets tokenOverlap=yes +
+ * alwaysSupport=yes = 2 ⇒ admitted; the irrelevant plant gets tokenOverlap=no + alwaysSupport=yes = 1
+ * ⇒ rejected on relevance. So `alwaysSupport` can never carry a claim on its own, and `alwaysRefuse`
+ * can never sink one on its own.
+ */
+const SEATS = {
+  synthesizer: FIXTURE_JUDGES.tokenOverlap,
+  adversary: FIXTURE_JUDGES.alwaysRefuse,
+  independent_auditor: FIXTURE_JUDGES.alwaysSupport,
+}
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)
@@ -112,7 +131,7 @@ async function cmdOffline(out, id) {
     mission: arg('mission', 'pane addressing and resource requests'),
     clusters: [{ key: 'docs', queries: ['zellij pane id', 'kubernetes requests'] }],
     fetchImpl: offlineFetch(FIXTURES),
-    judges: SEATS,
+    seats: SEATS,
     plan: PLAN,
     // The plant must be GENUINELY irrelevant to the fact it cites. My first version was
     // 'pane id writes are proven safe', which shares the token "pane" with the zellij fact — so
@@ -135,7 +154,7 @@ async function cmdStackDemo(out) {
     mission: 'upstream research leg',
     clusters: [{ key: 'docs', queries: ['q'] }],
     fetchImpl: offlineFetch(FIXTURES),
-    judges: SEATS,
+    seats: SEATS,
     plan: PLAN,
     outDir: out,
     offline: true,
@@ -147,7 +166,7 @@ async function cmdStackDemo(out) {
     mission: 'downstream brief leg',
     clusters: [{ key: 'docs', queries: ['q'] }],
     fetchImpl: offlineFetch(FIXTURES),
-    judges: SEATS,
+    seats: SEATS,
     plan: PLAN,
     outDir: out,
     offline: true,

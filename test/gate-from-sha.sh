@@ -119,8 +119,9 @@ else
 fi
 
 echo "--------------------------------------------------------------------------"
-echo "T50 FLOOR — per-module test count (>= $MIN)"
+echo "T50 FLOOR — per-module test count (>= $MIN) + TEST_MAP declaration check"
 below=0
+drift=0
 for m in "$WORK"/lib/*.mjs; do
   [ -e "$m" ] || continue
   b="$(basename "$m" .mjs)"
@@ -153,11 +154,33 @@ for m in "$WORK"/lib/*.mjs; do
   else
     printf '  %-22s -> %-26s %s tests\n' "lib/$b.mjs" "$(basename "$suite")" "$sn"
   fi
+  # ── DECLARED COUNT MUST EQUAL THE MEASURED COUNT ────────────────────────────────────────────────
+  # docs/TEST_MAP.md carries a test count per module and NOTHING CHECKED IT. Three rows had drifted
+  # (143/160, 68/93) and `run.mjs` declared 75 against an actual 85 — stale BEFORE this session touched
+  # it. That is the same defect as declaring a verifypoint of 793 against a gate of 796 (R25(1)): a
+  # number typed once and never re-derived. An unchecked declaration is decoration, and decoration in a
+  # document whose job is coverage reads as coverage. So the map is now held to the suite it describes.
+  row="$(/usr/bin/grep -F "lib/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null | head -1)"
+  if [ -z "$row" ]; then
+    echo "      TEST_MAP: no row for lib/$b.mjs — a module absent from the map is undeclared coverage"
+    drift=$((drift + 1))
+  else
+    dn="$(printf '%s' "$row" | awk -F'|' '{gsub(/[^0-9]/,"",$4); print $4}')"
+    if [ -z "$dn" ]; then
+      # Fail CLOSED: a row whose count field is not a plain integer cannot be compared, and treating
+      # "unparseable" as "fine" is how a check becomes advisory.
+      echo "      TEST_MAP: row for lib/$b.mjs has no parseable count — cannot be held to its declaration"
+      drift=$((drift + 1))
+    elif [ "$dn" -ne "$sn" ]; then
+      echo "      TEST_MAP DRIFT: lib/$b.mjs declares $dn tests, $(basename "$suite") reports $sn"
+      drift=$((drift + 1))
+    fi
+  fi
 done
 
 echo "--------------------------------------------------------------------------"
-echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below"
-if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ]; then
+echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below; map-drift=$drift"
+if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ] || [ "$drift" -ne 0 ]; then
   echo "GATE: FAIL at $RESOLVED"
   exit 1
 fi

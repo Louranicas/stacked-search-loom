@@ -9,7 +9,11 @@
  * Run: node test/relevance.test.mjs
  */
 import assert from 'node:assert/strict'
-import { admitClaims, runNegativeControl, FIXTURE_JUDGES, REJECTED_BY, DEFAULT_REQUIRED_VOTES, RELEVANCE_ATTRIBUTIONS, explainAdmission } from '../lib/relevance.mjs'
+import {
+  admitClaims, runNegativeControl, FIXTURE_JUDGES, REJECTED_BY, DEFAULT_REQUIRED_VOTES,
+  RELEVANCE_ATTRIBUTIONS, explainAdmission,
+  admitClaimsProduction, assertProductionSeats, JUDGE_IDENTITY, PRODUCTION_SEATS,
+} from '../lib/relevance.mjs'
 import { auditNegativeControl, NEGATIVE_CONTROL_SCHEMA, RELEVANCE_JUDGES, EXISTENCE_CHECKERS } from '../lib/schemas.mjs'
 import { validate } from '../lib/validate.mjs'
 
@@ -446,6 +450,146 @@ test('X09 explainAdmission AGREES with admitClaims on every scenario (cannot dri
     try { real = admitClaims({ claims: [c.claim], resolve: c.resolve, judges: c.judges, ...(c.requiredVotes !== undefined ? { requiredVotes: c.requiredVotes } : {}) }).admitted.length === 1 } catch { real = false }
     assert.equal(x.admitted, real, `explain says ${x.admitted}, admitClaims says ${real}`)
   }
+})
+
+// ═══ zen.28 — THE PANEL-POLICY VALIDATOR AND THE IDENTITY MARKER ════════════════════════════════
+// `assertProductionSeats` was extracted from `admitClaimsProduction` so it can guard the RUNNER'S raw
+// input. Before that, the runner re-keyed the caller's seats onto the canonical names and only then
+// called the door, so the name check validated the runner's own normalisation and never fired.
+
+const THREE = () => ({
+  synthesizer: () => ({ supports: true, why: 's' }),
+  adversary: () => ({ supports: true, why: 'a' }),
+  independent_auditor: () => ({ supports: true, why: 'i' }),
+})
+
+test('Z28R a valid three-seat panel is accepted (returns undefined, throws nothing)', () => {
+  assert.equal(assertProductionSeats(THREE()), undefined)
+})
+
+test('Z28R an array is refused — a panel is named, not positional', () => {
+  assert.throws(() => assertProductionSeats([() => ({ supports: true })]), /keyed by seat name/)
+})
+
+test('Z28R null is refused', () => {
+  assert.throws(() => assertProductionSeats(null), /keyed by seat name/)
+})
+
+test('Z28R wrong seat NAMES are refused even when the count is right', () => {
+  // A panel of the right SIZE is not the same fact as a panel of the right SEATS.
+  const s = { a: () => ({ supports: true }), b: () => ({ supports: true }), c: () => ({ supports: true }) }
+  assert.throws(() => assertProductionSeats(s), /must be EXACTLY synthesizer, adversary, independent_auditor|must be EXACTLY adversary, independent_auditor, synthesizer/)
+})
+
+test('Z28R a FOURTH seat is refused (2-of-4 is not the declared policy)', () => {
+  assert.throws(() => assertProductionSeats({ ...THREE(), extra: () => ({ supports: true }) }), /must be EXACTLY/)
+})
+
+test('Z28R a non-function seat is refused and NAMED in the message', () => {
+  const s = THREE(); s.adversary = 'not a judge'
+  assert.throws(() => assertProductionSeats(s), /seat 'adversary' is not a function/)
+})
+
+test('Z28R an undefined seat value is refused (a missing judge is not a judge)', () => {
+  const s = THREE(); s.adversary = undefined
+  assert.throws(() => assertProductionSeats(s), /seat 'adversary' is not a function/)
+})
+
+test('Z28R duplicate seat functions are refused', () => {
+  const one = () => ({ supports: true })
+  assert.throws(() => assertProductionSeats({ synthesizer: one, adversary: one, independent_auditor: one }),
+    /the SAME function/)
+})
+
+test('Z28R the duplicate-seat message survives intact (no truncation)', () => {
+  // Regression: an edit left this as `new TypeError(msg, extraString)`. TypeError's second argument is
+  // an options object, so the explanatory half was SILENTLY DISCARDED — a guard whose message had
+  // quietly lost the reason it exists. The message is part of the contract; assert its tail.
+  const one = () => ({ supports: true })
+  assert.throws(() => assertProductionSeats({ synthesizer: one, adversary: one, independent_auditor: one }),
+    /none of the independence 2-of-3 is for/)
+})
+
+test('Z28R the caller label appears in the message, so a refusal names its boundary', () => {
+  assert.throws(() => assertProductionSeats(null, 'runMission'), /^TypeError: runMission: /)
+})
+
+test('Z28R JUDGE_IDENTITY lets a WRAPPED duplicate still be caught', () => {
+  // The runner must wrap seats to capture requests; a wrapper is a fresh object, so without an identity
+  // marker one judge in three seats becomes three distinct functions and the check passes on a panel of one.
+  const one = FIXTURE_JUDGES.tokenOverlap
+  const wrap = (f) => {
+    const w = (c, x) => f(c, x)
+    Object.defineProperty(w, JUDGE_IDENTITY, { value: f[JUDGE_IDENTITY] ?? f, enumerable: false })
+    return w
+  }
+  assert.equal(new Set([wrap(one), wrap(one), wrap(one)]).size, 3, 'wrappers ARE distinct objects — the hazard is real')
+  assert.throws(() => assertProductionSeats({ synthesizer: wrap(one), adversary: wrap(one), independent_auditor: wrap(one) }),
+    /the SAME function/, 'the check must see through the wrapper')
+})
+
+test('Z28R identity resolves through a DOUBLE wrap', () => {
+  // Otherwise the marker only survives one layer and a second decorator reopens the hole.
+  const one = FIXTURE_JUDGES.tokenOverlap
+  const wrap = (f) => {
+    const w = (c, x) => f(c, x)
+    Object.defineProperty(w, JUDGE_IDENTITY, { value: f[JUDGE_IDENTITY] ?? f, enumerable: false })
+    return w
+  }
+  const d = (f) => wrap(wrap(f))
+  assert.throws(() => assertProductionSeats({ synthesizer: d(one), adversary: d(one), independent_auditor: d(one) }),
+    /the SAME function/)
+})
+
+test('Z28R three GENUINELY distinct judges are accepted even if behaviourally identical', () => {
+  // Distinctness is about independence of identity, not of behaviour — three separately-authored judges
+  // that happen to agree are still three judges. Refusing them would over-tighten.
+  assert.equal(assertProductionSeats({
+    synthesizer: () => ({ supports: true, why: '1' }),
+    adversary: () => ({ supports: true, why: '2' }),
+    independent_auditor: () => ({ supports: true, why: '3' }),
+  }), undefined)
+})
+
+test('Z28R the identity marker is NON-ENUMERABLE so it cannot leak into a record', () => {
+  const one = FIXTURE_JUDGES.tokenOverlap
+  const w = (c, x) => one(c, x)
+  Object.defineProperty(w, JUDGE_IDENTITY, { value: one, enumerable: false })
+  assert.equal(Object.keys(w).length, 0)
+  assert.equal(JSON.stringify({ j: w }), '{}', 'a marker that serialises would end up in a receipt')
+})
+
+test('Z28R admitClaimsProduction pins 2-of-3 and declares it non-configurable', () => {
+  const facts = [{ fact_id: 'a'.repeat(16), text: 'zellij pane addressing works', source_url: 'https://x/1', excerpt: 'zellij pane addressing works', content_sha256: 'b'.repeat(64), fetched_at: '2026-01-01T00:00:00Z', trust_tier: 'primary' }]
+  const r = admitClaimsProduction({
+    claims: [{ claim: 'zellij pane addressing works', fact_ids: [facts[0].fact_id] }],
+    resolve: () => ({ resolved: facts, unresolved: [] }),
+    seats: THREE(),
+  })
+  assert.equal(r.policy.required_votes, 2)
+  assert.equal(r.policy.configurable, false)
+  assert.deepEqual(r.policy.seats, ['synthesizer', 'adversary', 'independent_auditor'])
+  assert.equal(r.admitted.length, 1)
+})
+
+test('Z28R admitClaimsProduction has NO requiredVotes parameter to override', () => {
+  // A pinned policy that accepts a threshold argument is not pinned. Passing one must be inert.
+  const facts = [{ fact_id: 'c'.repeat(16), text: 'x', source_url: 'https://x/2', excerpt: 'x', content_sha256: 'd'.repeat(64), fetched_at: '2026-01-01T00:00:00Z', trust_tier: 'primary' }]
+  const call = (extra) => admitClaimsProduction({
+    claims: [{ claim: 'x', fact_ids: [facts[0].fact_id] }],
+    resolve: () => ({ resolved: facts, unresolved: [] }),
+    seats: {
+      synthesizer: () => ({ supports: true, why: '1' }),
+      adversary: () => ({ supports: false, why: '2' }),
+      independent_auditor: () => ({ supports: false, why: '3' }),
+    },
+    ...extra,
+  })
+  const strict = call({})
+  const attempted = call({ requiredVotes: 1 })
+  assert.equal(strict.admitted.length, 0, '1 supporting vote must not clear a 2-of-3 panel')
+  assert.equal(attempted.admitted.length, 0, 'and an injected requiredVotes must not lower the bar')
+  assert.equal(attempted.policy.required_votes, 2)
 })
 
 const total = passed + failed

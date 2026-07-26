@@ -62,6 +62,7 @@ import {
   verifyEvidenceLedger,
   verifyFactAddress,
   worseOutcome, ingestUpstreamVoids, auditVoidIngestion, VOID_FILE,
+  PARSE_BUDGETS, hashFileBounded,
 } from '../lib/stack.mjs'
 
 // ---------------------------------------------------------------------------
@@ -1329,6 +1330,183 @@ test('A-9 the DECLARED whitespace normalisation is honoured (not over-tightened)
 
 test('A-9 a forged all-zero id is still refused', () => {
   assert.equal(verifyFactAddress({ fact_id: '0'.repeat(16), source_url: 'https://x.example/a', excerpt: 'e' }).ok, false)
+})
+
+// ---------------------------------------------------------------------------
+// zen.27 · PARSE BUDGET FAIL-OPENS. Four separate ways an unbounded or unbound-able input got past
+// the budget layer. Grouped because they share one root shape: a limit that was DECLARED, or a hash
+// that was NAMED, without the runtime behaviour the declaration implies.
+// ---------------------------------------------------------------------------
+describe('zen.27 · parse budgets')
+
+const OVER_LINE = 'x'.repeat(PARSE_BUDGETS.LINE_BYTES + 1)
+
+test('Z27a facts.jsonl over MAX_FACTS records is refused before parse', () => {
+  // A byte budget is not a record-count budget: tiny records slip millions of objects under it.
+  const raw = Array.from({ length: PARSE_BUDGETS.MAX_FACTS + 1 }, (_, i) => `{"n":${i}}`).join('\n') + '\n'
+  const d = writeRun('z27a-over', { outcome: 'ok', factsRaw: raw })
+  const r = readRunDir(d)
+  assert.equal(r.error, 'E_BUDGET_EXCEEDED', `expected a budget refusal, got ${r.error ?? 'success'}`)
+  assert.match(r.reason, /fact records exceeds/)
+  assert.match(r.reason, /byte budget does not bound record count/)
+})
+
+test('Z27a exactly MAX_FACTS records is ACCEPTED (the bound is not off-by-one)', () => {
+  // A guard tested only from the failing side can be one record too tight and no test would know.
+  const raw = Array.from({ length: PARSE_BUDGETS.MAX_FACTS }, (_, i) => `{"n":${i}}`).join('\n') + '\n'
+  const d = writeRun('z27a-at', { outcome: 'ok', factsRaw: raw })
+  const r = readRunDir(d)
+  assert.equal(r.error, undefined, `at-limit must be accepted, got ${r.error}: ${r.reason}`)
+  assert.equal(r.facts.length, PARSE_BUDGETS.MAX_FACTS)
+})
+
+test('Z27a a trailing newline does not consume a record of budget', () => {
+  const raw = Array.from({ length: PARSE_BUDGETS.MAX_FACTS }, (_, i) => `{"n":${i}}`).join('\n') + '\n\n\n'
+  const d = writeRun('z27a-blank', { outcome: 'ok', factsRaw: raw })
+  assert.equal(readRunDir(d).error, undefined, 'blank lines must not count as records')
+})
+
+test('Z27b a single over-LINE_BYTES fact line is refused before JSON.parse', () => {
+  // Under the byte budget (one line, ~64 KiB) and only ONE record — so both other gates pass and the
+  // unbounded allocation happens anyway. A bound on one of two parallel read paths bounds neither.
+  const d = writeRun('z27b-over', { outcome: 'ok', factsRaw: `{"t":"${OVER_LINE}"}\n` })
+  const r = readRunDir(d)
+  assert.equal(r.error, 'E_BUDGET_EXCEEDED', `expected a per-record budget refusal, got ${r.error ?? 'success'}`)
+  assert.match(r.reason, /per-record budget/)
+})
+
+test('Z27b a fact line at exactly LINE_BYTES is accepted', () => {
+  const pad = 'y'.repeat(PARSE_BUDGETS.LINE_BYTES - '{"t":""}'.length)
+  const line = `{"t":"${pad}"}`
+  assert.equal(Buffer.byteLength(line, 'utf8'), PARSE_BUDGETS.LINE_BYTES, 'fixture must sit exactly ON the bound')
+  const d = writeRun('z27b-at', { outcome: 'ok', factsRaw: `${line}\n` })
+  assert.equal(readRunDir(d).error, undefined, 'at-limit line must be accepted')
+})
+
+test('Z27b the refusal names the offending line number', () => {
+  const d = writeRun('z27b-line3', { outcome: 'ok', factsRaw: `{"a":1}\n{"b":2}\n{"t":"${OVER_LINE}"}\n` })
+  assert.match(readRunDir(d).reason, /line 3:/, 'a budget refusal a reader cannot locate is a number, not a finding')
+})
+
+test('Z27c two overlong void lines sharing a 2000-byte prefix hash DIFFERENTLY', () => {
+  // THE DEFECT: the call site passed `line.slice(0, 2000)`, so raw_sha256 was a digest of the PREFIX.
+  // Any two hostile lines with a common opening produced one hash — the record bound bytes it never saw.
+  const pre = 'P'.repeat(PARSE_BUDGETS.LINE_BYTES + 1)
+  const a = voidRunDir([`${pre}AAAA`])
+  const b = voidRunDir([`${pre}BBBB`])
+  const qa = ingestUpstreamVoids(a, {}).quarantined[0]
+  const qb = ingestUpstreamVoids(b, {}).quarantined[0]
+  assert.ok(qa && qb, 'both overlong lines must be quarantined')
+  assert.notEqual(qa.raw_sha256, qb.raw_sha256, 'two different refused lines must not share one hash')
+  rmSync(a, { recursive: true }); rmSync(b, { recursive: true })
+})
+
+test('Z27c raw_bytes reports the TRUE line length, not the truncation width', () => {
+  const line = 'Q'.repeat(PARSE_BUDGETS.LINE_BYTES + 500)
+  const d = voidRunDir([line])
+  const q = ingestUpstreamVoids(d, {}).quarantined[0]
+  assert.equal(q.raw_bytes, Buffer.byteLength(line, 'utf8'), 'the record understated the size by ~30x')
+  assert.notEqual(q.raw_bytes, 2000, 'raw_bytes must not be the display cap')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27c the DISPLAY field stays truncated (hash full, show a prefix)', () => {
+  const d = voidRunDir(['R'.repeat(PARSE_BUDGETS.LINE_BYTES + 500)])
+  const q = ingestUpstreamVoids(d, {}).quarantined[0]
+  assert.ok(q.raw.length <= 2000, 'fixing the hash must not start inlining 64 KiB of hostile input')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27c the full-line hash matches an independent sha256 of the whole line', () => {
+  const line = 'S'.repeat(PARSE_BUDGETS.LINE_BYTES + 7)
+  const d = voidRunDir([line])
+  const q = ingestUpstreamVoids(d, {}).quarantined[0]
+  assert.equal(q.raw_sha256, sha256(line), 'the digest must be of the line, computed the obvious way')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d an over-BUDGET void file is not recorded with the empty-string hash', () => {
+  // THE DEFECT: quarantineRecord(at, '', reason) hashed '' -> e3b0c442... for EVERY over-budget file,
+  // with raw_bytes 0. An empty hash is worse than no hash: it looks like evidence and binds nothing.
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-void-big-'))
+  writeFileSync(join(d, VOID_FILE), 'z'.repeat(PARSE_BUDGETS.VOID_BYTES + 1))
+  const q = ingestUpstreamVoids(d, {}).quarantined[0]
+  assert.ok(q, 'an over-budget register must still be quarantined')
+  assert.notEqual(q.raw_sha256, sha256(''), 'the empty-string digest binds nothing')
+  assert.equal(q.raw_bytes, PARSE_BUDGETS.VOID_BYTES + 1, 'raw_bytes must be the real file size, not 0')
+  assert.equal(q.hash_complete, true, 'an 8 MiB file is under the hash ceiling, so coverage is complete')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d two DIFFERENT over-budget void files get different hashes', () => {
+  const mk = (fill) => {
+    const d = mkdtempSync(join(tmpdir(), 'ssl2-void-big-'))
+    writeFileSync(join(d, VOID_FILE), fill.repeat(PARSE_BUDGETS.VOID_BYTES + 1))
+    return d
+  }
+  const a = mk('a'); const b = mk('b')
+  const qa = ingestUpstreamVoids(a, {}).quarantined[0]
+  const qb = ingestUpstreamVoids(b, {}).quarantined[0]
+  assert.notEqual(qa.raw_sha256, qb.raw_sha256, 'an auditor comparing two runs saw identical hashes')
+  rmSync(a, { recursive: true }); rmSync(b, { recursive: true })
+})
+
+test('Z27d an over-COUNT void register also binds its real content', () => {
+  const lines = Array.from({ length: PARSE_BUDGETS.MAX_VOIDS + 1 }, () => JSON.stringify(V_OK))
+  const d = voidRunDir(lines)
+  const q = ingestUpstreamVoids(d, {}).quarantined[0]
+  assert.match(q.reason, /exceeds the .* budget/)
+  assert.notEqual(q.raw_sha256, sha256(''), 'the over-count path had the same empty-hash defect')
+  assert.ok(q.raw_bytes > 0, 'a register with 50001 entries is not 0 bytes')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d a PARTIAL hash is named prefix_sha256 and raw_sha256 is ABSENT', () => {
+  // COVERAGE IS PART OF THE CLAIM. Putting a prefix digest in a field meaning "the hash of the content"
+  // is exactly the Z27c defect; repeating it in the fix for Z27c would be self-defeating.
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-ceil-'))
+  const p = join(d, 'big.bin')
+  writeFileSync(p, 'w'.repeat(4096))
+  const partial = hashFileBounded(p, 1024)
+  assert.equal(partial.complete, false)
+  assert.equal(partial.hashed_bytes, 1024)
+  assert.equal(partial.file_bytes, 4096)
+  assert.equal(partial.raw_sha256, undefined, 'a prefix digest must NEVER occupy the full-content field')
+  assert.equal(partial.prefix_sha256, sha256('w'.repeat(1024)), 'and it must be an honest prefix digest')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d a COMPLETE hash is named raw_sha256 and prefix_sha256 is ABSENT', () => {
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-ceil-'))
+  const p = join(d, 'small.bin')
+  writeFileSync(p, 'v'.repeat(64))
+  const full = hashFileBounded(p, 1 << 20)
+  assert.equal(full.complete, true)
+  assert.equal(full.raw_sha256, sha256('v'.repeat(64)))
+  assert.equal(full.prefix_sha256, undefined, 'a complete digest must not also advertise partiality')
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d hashing a refused file uses CONSTANT memory (chunked, not slurped)', () => {
+  // The budget exists so a hostile size cannot exhaust memory. If the refusal path itself slurped the
+  // file to hash it, the fix would reintroduce the very exhaustion the budget prevents.
+  const d = mkdtempSync(join(tmpdir(), 'ssl2-ceil-'))
+  const p = join(d, 'chunky.bin')
+  const size = PARSE_BUDGETS.HASH_CHUNK_BYTES * 3 + 17
+  writeFileSync(p, Buffer.alloc(size, 0x41))
+  const before = process.memoryUsage().heapUsed
+  const r = hashFileBounded(p)
+  const grew = process.memoryUsage().heapUsed - before
+  assert.equal(r.complete, true)
+  assert.equal(r.hashed_bytes, size)
+  assert.ok(grew < size, `heap grew ${grew} for a ${size}-byte file — the read was not chunked`)
+  rmSync(d, { recursive: true })
+})
+
+test('Z27d an unreadable refused file records hash_error rather than a fake digest', () => {
+  const r = hashFileBounded(join(tmpdir(), 'ssl2-definitely-absent-9e7f1a'))
+  assert.equal(r.raw_sha256, undefined, 'no digest may be invented for a file that could not be read')
+  assert.ok(typeof r.hash_error === 'string' && r.hash_error.length > 0, 'the failure must be stated')
 })
 
 
