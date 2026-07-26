@@ -32,7 +32,9 @@ const three = (a, b, c) => [a, b, c]
 
 // --- the split: existence vs relevance ---------------------------------------
 test('A01 a claim citing a NON-EXISTENT id is refused by the RESOLVER (existence)', () => {
-  const r = admitClaims({ claims: [{ claim: 'x', fact_ids: ['ffffffffffffffff'] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport] })
+  // requiredVotes made EXPLICIT: this row tests the RESOLVER, not consensus, and a single-judge
+  // panel under the DEFAULT 2-of-3 threshold is now correctly refused as unanimity-in-disguise.
+  const r = admitClaims({ claims: [{ claim: 'x', fact_ids: ['ffffffffffffffff'] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 1 })
   assert.equal(r.admitted.length, 0)
   assert.equal(r.rejected[0].rejected_by, REJECTED_BY.RESOLVER)
 })
@@ -177,9 +179,15 @@ for (const [n, need, sup, expect] of [
   })
 }
 
-test('C01 a threshold ABOVE the judge count can never admit (over-strict is not silently relaxed)', () => {
-  const r = admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 5 })
-  assert.equal(r.admitted.length, 0)
+test('C01 a threshold ABOVE the judge count THROWS rather than silently never admitting', () => {
+  // STRENGTHENED. This previously asserted only that nothing was admitted — true, but it meant every
+  // claim was rejected forever while the caller had no idea the panel was unsatisfiable. An
+  // impossible threshold is a caller error, so it now fails loudly at the call instead of producing
+  // an endless stream of plausible-looking rejections.
+  assert.throws(
+    () => admitClaims({ claims: [{ claim: 'c', fact_ids: [ID_A] }], resolve, judges: [FIXTURE_JUDGES.alwaysSupport], requiredVotes: 5 }),
+    /exceeds the 1-judge panel/,
+  )
 })
 
 test('C02 admitted records report votes AND panel size so a reader can judge the margin', () => {
@@ -233,7 +241,9 @@ test('D03 one claim being refused does not affect another claim s outcome', () =
 })
 
 test('D04 an EMPTY batch yields empty results, not a throw', () => {
-  const r = admitClaims({ claims: [], resolve, judges: [FIXTURE_JUDGES.alwaysSupport] })
+  // Panel validation legitimately runs BEFORE the batch is walked, so an empty batch still needs a
+  // valid panel. Using the contractual 3-seat shape rather than an under-sized one.
+  const r = admitClaims({ claims: [], resolve, judges: three(FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport) })
   assert.deepEqual(r.admitted, []); assert.deepEqual(r.rejected, [])
 })
 
