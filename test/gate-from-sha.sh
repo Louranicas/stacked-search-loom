@@ -34,7 +34,13 @@ for m in "$WORK"/lib/*.mjs; do
   fi
 done
 
-total=0; failed=0; suites=0
+# R11 carve-out, ratified: an ADVERSE PROBE may sit RED while its defects are open, provided it is
+# declared here and still BLOCKS THE MERGE. It is reported separately so a real regression in a
+# normal suite can never hide inside an expected-RED line — and so "expected-RED" can never quietly
+# become a place to park failures. The count of open defects is printed every run.
+EXPECTED_RED="adverse.test.mjs"
+
+total=0; failed=0; suites=0; expected_red=0; red_detail=""
 for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
   [ -e "$f" ] || continue
   suites=$((suites + 1))
@@ -48,15 +54,29 @@ for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
     failed=$((failed + 1))
     continue
   fi
-  printf '  %-26s rc=%s tests=%s\n' "$(basename "$f")" "$rc" "$n"
+  base="$(basename "$f")"
+  if [ "$rc" -ne 0 ] && printf '%s' "$EXPECTED_RED" | /usr/bin/grep -qF -- "$base"; then
+    d="$(printf '%s' "$out" | /usr/bin/grep -oE 'DEFECTS=[0-9]+' | head -1)"
+    printf '  %-26s rc=%s rows=%s  EXPECTED-RED (%s) — MERGE-BLOCKING\n' "$base" "$rc" "$n" "${d:-defects}"
+    expected_red=$((expected_red + 1))
+    red_detail="$red_detail $base:${d:-open}"
+    total=$((total + n))
+    continue
+  fi
+  printf '  %-26s rc=%s tests=%s\n' "$base" "$rc" "$n"
   total=$((total + n))
   [ "$rc" -ne 0 ] && failed=$((failed + 1))
 done
 
 echo "--------------------------------------------------------------------------"
-echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing"
+echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red"
 if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ]; then
   echo "GATE: FAIL at $RESOLVED"
   exit 1
+fi
+if [ "$expected_red" -ne 0 ]; then
+  echo "GATE: PASS-WITH-BLOCKERS at $RESOLVED — all normal suites green, but$red_detail"
+  echo "      MERGE IS BLOCKED until the adverse defects are closed (R16). This is NOT a green gate."
+  exit 2
 fi
 echo "GATE: PASS at $RESOLVED — this number IS reproducible from the sha"
