@@ -25,6 +25,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { mintFactId } from '../lib/facts.mjs'
 import { join } from 'node:path'
 
 import {
@@ -1211,6 +1212,45 @@ test('CRIT-3 auditVoidIngestion tolerates a missing receipt (no claim to compare
 })
 
 console.log('Scope: composition contract only. AC-6 end-to-end with the real runner needs lib/receipt.mjs (not mine).')
+
+
+test('A-9 INVERSION regression: only the SSOT-normalised address is accepted (Zen/R16)', () => {
+  // This gate was INVERTED IN BOTH DIRECTIONS: it compared against the raw excerpt and a LOCAL
+  // whitespace-only collapse, while facts.mjs mints from the SSOT normaliseExcerpt (NFC + collapse +
+  // trim). So a correctly-minted fact from an NFD excerpt was REFUSED and a raw-NFD id the SSOT would
+  // never mint was ACCEPTED. It was a regression from my own A-9 fix: I flipped the gate ON and
+  // propagated R10 into the schemas.mjs prose but never into this comparison. Prose is not propagation.
+  // Codepoints are explicit — a composed literal can be normalised in transit through an editor or a
+  // shell, which is exactly how my first verification of this fooled me into reporting it unfixed.
+  const url = 'https://x.example/a'
+  const NFD = 'cafe\u0301 latte'
+  const NFC = 'caf\u00e9 latte'
+  assert.notEqual(NFD, NFC, 'the forms must be distinct bytes or this test means nothing')
+  assert.equal(NFD.normalize('NFC'), NFC)
+
+  const ssotId = mintFactId(url, NFD)
+  assert.equal(ssotId, mintFactId(url, NFC), 'both forms must mint the SAME id')
+  assert.equal(verifyFactAddress({ fact_id: ssotId, source_url: url, excerpt: NFD }).ok, true,
+    'the SSOT-minted id must be ACCEPTED for the NFD excerpt')
+  assert.equal(verifyFactAddress({ fact_id: ssotId, source_url: url, excerpt: NFC }).ok, true,
+    'and for the NFC excerpt')
+
+  const rawId = createHash('sha256').update(`${url}\n${NFD}`).digest('hex').slice(0, 16)
+  assert.notEqual(rawId, ssotId)
+  assert.equal(verifyFactAddress({ fact_id: rawId, source_url: url, excerpt: NFD }).ok, false,
+    'a raw-NFD id the SSOT would never mint must be REFUSED')
+})
+
+test('A-9 the DECLARED whitespace normalisation is honoured (not over-tightened)', () => {
+  const url = 'https://x.example/w'
+  const id = mintFactId(url, 'two   spaced\nwords')
+  assert.equal(verifyFactAddress({ fact_id: id, source_url: url, excerpt: 'two spaced words' }).ok, true)
+})
+
+test('A-9 a forged all-zero id is still refused', () => {
+  assert.equal(verifyFactAddress({ fact_id: '0'.repeat(16), source_url: 'https://x.example/a', excerpt: 'e' }).ok, false)
+})
+
 
 if (failed.length > 0) {
   console.error(`FAIL — ${failed.length} of ${passed + failed.length} tests failed:`)

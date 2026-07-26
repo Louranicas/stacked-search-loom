@@ -395,7 +395,63 @@ test('B18 counts is self-describing: every KNOWN_GATE present even when the call
 test('B19 missing[] reports the OK_REQUIRES gates the caller never computed', () => {
   const r = finalOutcome({ fabricated: [], adjudicated: [] })
   assert.deepEqual([...r.missing].sort(), ['lane_breakers', 'refusals', 'stage_failures', 'unreachable'].sort())
-  assert.match(r.reason, /gates not supplied/)
+  // R16 item 3: an uncomputed gate now blocks `ok` UNCONDITIONALLY, so this lands on the non-ok
+  // reason path and the ungated gates are named there. This test previously asserted the `ok`-path
+  // phrasing ('gates not supplied'), which was only reachable while absence was tolerated.
+  assert.notEqual(r.outcome, 'ok', 'partial coverage must not be ok')
+  assert.match(r.reason, /ungated:/)
+  for (const g of r.missing) assert.match(r.reason, new RegExp(g), `reason must name ${g}`)
+})
+
+test('B19a R16: EVERY uncomputed-gate representation is NON-ok (F3 closed)', () => {
+  // Presence used hasOwnProperty while emptiness used gateSize, so `null` — the canonical JSON
+  // encoding of "not computed" — read as present AND empty and yielded ok. An uncomputed gate is
+  // not a passed gate.
+  const all = (v) => ({ stage_failures: v, fabricated: v, unreachable: v, lane_breakers: v, refusals: v })
+  for (const [label, gates] of [
+    ['nothing at all', {}],
+    ['null', all(null)],
+    ['undefined', all(undefined)],
+    ['NaN', all(NaN)],
+    ['empty string', all('')],
+    ['plain object', all({})],
+  ]) {
+    const r = finalOutcome(gates)
+    assert.notEqual(r.outcome, 'ok', `${label} must NOT be ok`)
+    assert.equal(r.missing.length, 5, `${label} must report all 5 as uncomputed`)
+  }
+})
+
+test('B19b R16: a GENUINELY COMPUTED clean gate set is still ok (no false positive)', () => {
+  // The rule must distinguish "computed and clean" from "not computed". Both array and number
+  // representations are interpretable results — numbers because a sealed receipt stores counts and
+  // must round-trip back through this same chokepoint.
+  const arrays = finalOutcome({ stage_failures: [], fabricated: [], unreachable: [], lane_breakers: [], refusals: [] })
+  assert.equal(arrays.outcome, 'ok')
+  assert.deepEqual([...arrays.missing], [])
+  const counts = finalOutcome({ stage_failures: 0, fabricated: 0, unreachable: 0, lane_breakers: 0, refusals: 0 })
+  assert.equal(counts.outcome, 'ok', 'a sealed counts map must still verify as ok')
+  const sets = finalOutcome({ stage_failures: new Set(), fabricated: new Set(), unreachable: new Set(), lane_breakers: new Set(), refusals: new Set() })
+  assert.equal(sets.outcome, 'ok', 'a Set is a legitimate live representation')
+})
+
+test('B19c R16: requireAllGates:false can NO LONGER relax the outcome', () => {
+  // F2 showed gate_policy sits INSIDE the tamperable region, so a rule switchable by editing the
+  // artifact it governs was never a gate. The flag now only widens the report.
+  const partial = { fabricated: [] }
+  const strict = finalOutcome(partial, { requireAllGates: true })
+  const lax = finalOutcome(partial, { requireAllGates: false })
+  assert.notEqual(strict.outcome, 'ok')
+  assert.notEqual(lax.outcome, 'ok', 'flipping the policy must not buy an ok')
+  assert.equal(strict.outcome, lax.outcome, 'the policy flag must not change the OUTCOME at all')
+})
+
+test('B19d R16: R2 is preserved — adjudicated-only with full clean coverage is still ok', () => {
+  const r = finalOutcome({
+    stage_failures: [], fabricated: [], unreachable: [], lane_breakers: [], refusals: [],
+    adjudicated: ['claim rejected on the merits'],
+  })
+  assert.equal(r.outcome, 'ok', 'normal adversarial pruning must not read as failure')
 })
 
 test('B20 requireAllGates:true refuses ok when a gate was never computed', () => {
