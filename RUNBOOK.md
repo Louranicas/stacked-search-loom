@@ -197,9 +197,9 @@ silent pass.
 |---|---|---|
 | `verify-receipt` | `lib/receipt.mjs` | exports `verifyReceipt` (or `verifyRun` / `checkReceipt`) taking a run dir or a `.json` path, returning `{ok, expected, got, reason}` |
 | `verify-receipt` (advisory) | `lib/stack.mjs` | exports `verifyEvidenceLedger(receipt, facts)` |
-| `run` | the runner (`lib/run.mjs`) | `node lib/run.mjs [args]`; exit `0` **only** when `outcome == "ok"` |
-| `run-offline` | the runner | `node lib/run.mjs --offline [args]` |
-| `stack-demo` | the runner + `lib/stack.mjs` | `node lib/run.mjs --offline --out <dir> --mission <text>` then the same with `--from-run <upstream-dir>` |
+| `run` | the runner (`bin/ssl2-run.mjs`) | `node bin/ssl2-run.mjs [args]`; exit `0` = a run dir was produced AND its receipt verifies — a non-`ok` outcome (`refused`/`partial`) is an honest result, **not** a CLI failure (see the runner's header contract) |
+| `run-offline` | the runner | `node bin/ssl2-run.mjs --offline [args]` (the runner also accepts the positional `offline` form) |
+| `stack-demo` | the runner + `lib/stack.mjs` | `node bin/ssl2-run.mjs --offline --out <dir> --mission <text>` then the same with `--from-run <upstream-dir>` |
 
 Override the runner path with `SSL2_RUNNER=<path>`; override the node binary with `SSL2_NODE=<path>`.
 
@@ -212,27 +212,31 @@ than substituting a guess of its own.
 
 ---
 
-## 8. Status of these front doors (as of 2026-07-26)
+## 8. Status of these front doors (as of 2026-07-27, deep-dive window 4)
 
 Stated plainly, because a runbook that implies more coverage than it has is the same defect class as
 a gate that reports a pass it did not earn.
 
 **Exercised, both directions:**
 
-- `check` — 11 files, 0 failures.
-- `test` — 5 suites, per-suite counts parsed from each suite's own output; exits non-zero when
-  suites fail (observed live).
-- `gate` — all three stages; observed FAILing correctly on both a suite failure and a missing-suite
-  shortfall.
+- `check` — 0 failures across every JS file in the repo.
+- `test` — 23 suites / 1264 tests, per-suite counts parsed from each suite's own output; exits
+  non-zero when suites fail (observed live).
+- `gate` — stages 1–2 plus the **delegated** stage 3 (an ephemeral worktree snapshot judged by
+  `test/gate-from-sha.sh` — see W4-GATE-SEAM in the register): observed PASSing on a green tree and
+  FAILing correctly on an untracked, unmapped module (`missing-suites=1`).
 - `verify-receipt` — **PASS** on a sealed receipt, **FAIL** on a receipt whose core was tampered with
   after sealing, exit `2` on a dir with no `receipt.json`, exit `3` when the module is absent.
+- `run-offline` — outcome `ok` with a verifying receipt; **byte-identical `evidence_sha256` across
+  reruns** (the §3 reproducibility falsifier, observed twice); `--fail-control` drives the honest
+  `refused` path with a verifying receipt and exit `0` per the runner contract.
+- `stack-demo` — both legs `ok` with downstream citing the upstream evidence root (AC-6), and with
+  `--refused-upstream` the downstream **refuses to stack** (`E_NOT_STACKABLE`, cap `refused`) — the
+  anti-laundering half, observed at the front door.
 
-**Not yet exercised on a success path** — the v2 runner does not exist yet, so these have only been
-observed refusing honestly with exit `3`:
-
-- `run`, `run-offline`, `stack-demo`.
-
-Their invocation shape is the contract in §7 and is **unverified until the runner lands**.
+**Not yet exercised:** `run` (the LIVE loom — needs network egress and the Claude Code Workflow
+runtime; never runs from check/test/gate/CI). Its invocation shape is the §7 contract and remains
+unverified on a live mission.
 
 ---
 
