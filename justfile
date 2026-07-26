@@ -19,7 +19,13 @@ set positional-arguments := true
 
 node     := env_var_or_default("SSL2_NODE", "node")
 runner   := env_var_or_default("SSL2_RUNNER", "lib/run.mjs")
-test_min := env_var_or_default("SSL2_TEST_MIN", "50")
+# R8.5 CLAMP (C1-2 compliance gap). This was a bare env_var_or_default, so SSL2_TEST_MIN=10 LOWERED
+# the binding >=50-tests-per-module standard from the environment — a threshold-lowering channel, and
+# exactly the anti-Goodhart hole the standard exists to close. The env may now only ever RAISE it.
+# just has no max(); the clamp is applied in the recipe that consumes it (see `gate`), which is the
+# only place it can be enforced.
+test_min_raw := env_var_or_default("SSL2_TEST_MIN", "50")
+test_min_floor := "50"
 root     := justfile_directory()
 
 # List the front doors.
@@ -141,7 +147,19 @@ gate:
     # NO `set -e`: every stage must run and be reported, even after an earlier stage fails.
     cd "{{ root }}" || exit 1
     shopt -s nullglob
-    min="{{ test_min }}"
+    # R8.5 CLAMP (C1-2). Previously `min` took the env value verbatim and merely printed a NOTICE
+    # when it was below 50 — a warning is not a clamp, and SSL2_TEST_MIN=10 really did lower the
+    # binding standard. The env may now only ever RAISE the floor.
+    raw="{{ test_min_raw }}"
+    floor="{{ test_min_floor }}"
+    case "$raw" in (*[!0-9]*|'') raw="$floor" ;; esac
+    if [ "$raw" -lt "$floor" ]; then
+      echo "NOTE: SSL2_TEST_MIN=$raw is BELOW the binding floor of $floor and was CLAMPED UP (R8.5)."
+      echo "      The environment can raise this standard; it cannot lower it."
+      min="$floor"
+    else
+      min="$raw"
+    fi
     jf="{{ justfile() }}"
 
     echo "=============================================================="
@@ -163,10 +181,6 @@ gate:
     echo "=============================================================="
     echo " SSL2 gate 3/3 — per-module test-count standard (>= $min)"
     echo "=============================================================="
-    if [ "$min" -lt 50 ] 2>/dev/null; then
-      echo "NOTICE: threshold LOWERED from the 50-test standard via SSL2_TEST_MIN=$min."
-      echo "        This is a weakened gate. A green result here does not meet the repo standard."
-    fi
     # The module set is DERIVED from lib/*.mjs — never a hardcoded list that silently goes stale
     # as peers add modules. A module's suite is test/<base>.test.mjs (or <base>-*, <base>_*, <base>.*).
     mods=(lib/*.mjs)

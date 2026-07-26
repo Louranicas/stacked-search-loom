@@ -69,8 +69,66 @@ for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do
 done
 
 echo "--------------------------------------------------------------------------"
-echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red"
-if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ]; then
+# ---------------------------------------------------------------------------
+# C1-3: THE BINDING GATE MUST CARRY THE BINDING STANDARD.
+#
+# The >=50-tests-per-module rule lived only in the repo-local justfile, which is a convenience front
+# door — not the gate CMD1 ratified as binding. So the authoritative gate could pass a commit that
+# violated the operator standard, and the only enforcement sat somewhere a reviewer might never run.
+# A standard enforced solely by the optional path is not enforced.
+#
+# Floor is 50 and the environment may only RAISE it (R8.5) — the same clamp as the justfile, so the
+# two front doors cannot disagree about the standard they share.
+FLOOR=50
+RAW="${SSL2_TEST_MIN:-$FLOOR}"
+case "$RAW" in (*[!0-9]*|'') RAW="$FLOOR" ;; esac
+if [ "$RAW" -lt "$FLOOR" ]; then
+  echo "  NOTE: SSL2_TEST_MIN=$RAW is below the binding floor $FLOOR; CLAMPED UP (R8.5)."
+  MIN="$FLOOR"
+else
+  MIN="$RAW"
+fi
+
+echo "--------------------------------------------------------------------------"
+echo "T50 FLOOR — per-module test count (>= $MIN)"
+below=0
+for m in "$WORK"/lib/*.mjs; do
+  [ -e "$m" ] || continue
+  b="$(basename "$m" .mjs)"
+  suite="$WORK/test/$b.test.mjs"
+  if [ ! -f "$suite" ]; then
+    # Shared coverage is legitimate but must be DECLARED in docs/TEST_MAP.md (R8 "no padding").
+    # An undeclared module with no suite is already a hard FAIL above; here we resolve the declared
+    # covering suite so a shared-coverage module is still held to the floor.
+    # Resolve the DECLARED covering suite from docs/TEST_MAP.md: find the row naming this module,
+    # then take the first test/... token on it. Plain fixed-string match on the module path, so no
+    # regex escaping is involved (my first attempt mangled backticks through a heredoc and silently
+    # resolved nothing — which then FAILED the gate closed, correctly, but for the wrong reason).
+    declared="$(/usr/bin/grep -F "lib/$b.mjs" "$WORK/docs/TEST_MAP.md" 2>/dev/null \
+      | /usr/bin/grep -oE 'test/[A-Za-z0-9_.-]+\.mjs' | head -1)"
+    [ -n "$declared" ] && suite="$WORK/$declared"
+  fi
+  if [ ! -f "$suite" ]; then
+    echo "  lib/$b.mjs -> NO RESOLVABLE SUITE — cannot be held to the floor"
+    below=$((below + 1)); continue
+  fi
+  sout="$(cd "$WORK" && SSL2_REPO="$REPO_ROOT" node "${suite#"$WORK"/}" 2>&1)"
+  sn="$(printf '%s' "$sout" | /usr/bin/grep -oE 'SSL2-COUNT [0-9]+' | awk '{print $2}' | head -1)"
+  if [ -z "$sn" ]; then
+    echo "  lib/$b.mjs -> $(basename "$suite") COUNT-UNREPORTED — cannot be held to the floor"
+    below=$((below + 1)); continue
+  fi
+  if [ "$sn" -lt "$MIN" ]; then
+    echo "  lib/$b.mjs -> $(basename "$suite") has $sn tests, standard is $MIN  **BELOW FLOOR**"
+    below=$((below + 1))
+  else
+    printf '  %-22s -> %-26s %s tests\n' "lib/$b.mjs" "$(basename "$suite")" "$sn"
+  fi
+done
+
+echo "--------------------------------------------------------------------------"
+echo "IN-COMMIT TOTAL = $total across $suites suite(s); failing=$failed; missing-suites=$missing; expected-red=$expected_red; below-floor=$below"
+if [ "$failed" -ne 0 ] || [ "$missing" -ne 0 ] || [ "$below" -ne 0 ]; then
   echo "GATE: FAIL at $RESOLVED"
   exit 1
 fi
