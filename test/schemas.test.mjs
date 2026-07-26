@@ -16,6 +16,7 @@ import {
   FACT_SCHEMA, VOID_ENTRY_SCHEMA, FETCH_SCHEMA, VERIFY_SCHEMA,
   SYNTH_SCHEMA, ADVERSARY_SCHEMA, STAGE_SCHEMAS, VOID_REASONS, OUTCOMES,
   STAGES, TRUST_TIERS, LIMITS, auditVoidEntryRules,
+  NEGATIVE_CONTROL_SCHEMA, auditNegativeControl, RELEVANCE_JUDGES, EXISTENCE_CHECKERS,
 } from '../lib/schemas.mjs'
 import {
   validate, auditSchema, findV1RegressionFields, V1_REGRESSION_FIELDS, SchemaSupportError,
@@ -741,6 +742,112 @@ test('H04 fact_id and content_sha256 ARE required (the stable, hashed identity)'
 
 test('H05 excerpt is required — a fact without its verbatim span is not evidence', () => {
   assert.ok(FACT_SCHEMA.required.includes('excerpt'))
+})
+
+
+// ---------------------------------------------------------------------------
+// GROUP I — AC-7 support-vs-existence negative control (cmd3, tightened by R13)
+// The hole: minItems:1 + a resolver prove a fact EXISTS, never that it SUPPORTS the claim.
+// ---------------------------------------------------------------------------
+
+const nc = (over = {}) => ({
+  planted: 'Pane-id writes are proven safe',
+  planted_fact_ids: ['a1b2c3d4e5f60718'],
+  rejected: true,
+  rejected_by: 'adversary',
+  ...over,
+})
+
+test('I01 a control rejected by the ADVERSARY satisfies AC-7', () => {
+  assert.deepEqual(auditNegativeControl(nc()), [])
+})
+
+test('I02 every RELEVANCE judge satisfies AC-7', () => {
+  for (const j of RELEVANCE_JUDGES) {
+    assert.deepEqual(auditNegativeControl(nc({ rejected_by: j })), [], j)
+  }
+})
+
+test('I03 THE GOODHART CASE: a rejection attributed to the RESOLVER FAILS AC-7', () => {
+  // A resolver drop proves the fact does not exist. AC-7 requires proof that a fact which DOES
+  // exist was refused as irrelevant. Crediting a resolver drop would leave the relevance gate
+  // untested while the receipt showed green — the control reporting success by not testing what
+  // it exists to test.
+  const v = auditNegativeControl(nc({ rejected_by: 'resolver' }))
+  assert.ok(v.length > 0)
+  assert.match(v[0], /EXISTENCE checker/)
+})
+
+test('I04 EVERY existence checker FAILS AC-7, not just the resolver', () => {
+  for (const e of EXISTENCE_CHECKERS) {
+    assert.ok(auditNegativeControl(nc({ rejected_by: e })).length > 0, e)
+  }
+})
+
+test('I05 a control that was NOT rejected FAILS (no relevance gate exists)', () => {
+  const v = auditNegativeControl(nc({ rejected: false }))
+  assert.ok(v.some((x) => /NOT rejected/.test(x)))
+})
+
+test('I06 an UNATTRIBUTED rejection cannot be credited', () => {
+  assert.ok(auditNegativeControl(nc({ rejected_by: '' })).length > 0)
+  const bare = nc(); delete bare.rejected_by
+  assert.ok(auditNegativeControl(bare).length > 0)
+})
+
+test('I07 an unrecognised gate name FAILS (fail-closed, not ignored)', () => {
+  assert.ok(auditNegativeControl(nc({ rejected_by: 'vibes' })).length > 0)
+})
+
+test('I08 empty planted_fact_ids FAILS — that would test AC-2, not AC-7', () => {
+  // With no real ids the resolver catches it, which is the fabricated-citation case (AC-2). The
+  // whole point of AC-7 is that the citation RESOLVES and is still irrelevant.
+  const v = auditNegativeControl(nc({ planted_fact_ids: [] }))
+  assert.ok(v.some((x) => /AC-2, not AC-7/.test(x)))
+})
+
+test('I09 the two gate sets are DISJOINT (a gate cannot be both)', () => {
+  const overlap = RELEVANCE_JUDGES.filter((r) => EXISTENCE_CHECKERS.includes(r))
+  assert.deepEqual(overlap, [])
+})
+
+test('I10 both gate sets are frozen and non-empty', () => {
+  assert.ok(Object.isFrozen(RELEVANCE_JUDGES) && RELEVANCE_JUDGES.length > 0)
+  assert.ok(Object.isFrozen(EXISTENCE_CHECKERS) && EXISTENCE_CHECKERS.length > 0)
+})
+
+test('I11 the schema enum admits exactly the union of both gate sets', () => {
+  assert.deepEqual(
+    [...NEGATIVE_CONTROL_SCHEMA.properties.rejected_by.enum].sort(),
+    [...RELEVANCE_JUDGES, ...EXISTENCE_CHECKERS].sort(),
+  )
+})
+
+test('I12 SCHEMA + CODE split: the schema ADMITS a resolver rejection, only the audit rejects it', () => {
+  // Deliberate. The receipt must be able to RECORD that the resolver caught it (that is true and
+  // useful); what must not happen is that recording being credited as AC-7 satisfied. A schema
+  // cannot express "valid to record but not sufficient to pass", so the audit carries it.
+  assert.equal(validate(NEGATIVE_CONTROL_SCHEMA, nc({ rejected_by: 'resolver' })).valid, true)
+  assert.ok(auditNegativeControl(nc({ rejected_by: 'resolver' })).length > 0)
+})
+
+test('I13 the record is structurally required to carry planted, rejected AND rejected_by', () => {
+  for (const k of ['planted', 'rejected', 'rejected_by']) {
+    const bad = nc(); delete bad[k]
+    assert.equal(validate(NEGATIVE_CONTROL_SCHEMA, bad).valid, false, k)
+  }
+})
+
+test('I14 planted_fact_ids must be hex-shaped and unique like every other evidence ref', () => {
+  assert.equal(validate(NEGATIVE_CONTROL_SCHEMA, nc({ planted_fact_ids: ['NOTHEX'] })).valid, false)
+  assert.equal(validate(NEGATIVE_CONTROL_SCHEMA, nc({ planted_fact_ids: ['a1b2c3d4e5f60718', 'a1b2c3d4e5f60718'] })).valid, false)
+})
+
+test('I15 a non-object control is refused rather than throwing', () => {
+  for (const bad of [null, undefined, 'x', 42, []]) {
+    const v = auditNegativeControl(bad)
+    assert.ok(Array.isArray(v) && v.length > 0, String(bad))
+  }
 })
 
 // ---------------------------------------------------------------------------
