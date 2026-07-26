@@ -24,8 +24,24 @@ const probe = (id, fn, expected) => {
 }
 probe('CANON-Date-refused', () => C.canonicalJson(new Date(0)), 'THREW:TypeError')
 probe('CANON-RegExp-refused', () => C.canonicalJson(/x/), 'THREW:TypeError')
-probe('CANON-object-prototype-refused', () => C.canonicalJson(Object.create(null)), 'THREW:TypeError')
-probe('CANON-sparse-array-valid-json', () => { JSON.parse(C.canonicalJson(new Array(2))); return true }, true)
+// ── TWO ROWS RETIRED BY CMD1 RULING R20 (both disputes UPHELD; mechanisms decisive) ──────────────
+//
+// RETIRED 1 — CANON-object-prototype-refused: expected canonicalJson(Object.create(null)) to THROW.
+//   `factCore` RETURNS a null-prototype object BY DESIGN: that is the defence against the __proto__
+//   setter silently dropping a smuggled field (observer Claim-4, one of three instances of that class
+//   in this repo). Refusing null-prototype objects would break THE EVIDENCE ROOT ITSELF — undoing a
+//   security fix to satisfy a probe. Verified live before disputing.
+//
+// RETIRED 2 — CANON-sparse-array-valid-json: expected JSON.parse(canonicalJson(new Array(2))) to
+//   succeed. This DIRECTLY CONTRADICTED CANON-sparse-refused in adverse.test.mjs:67, which requires
+//   the SAME CALL to throw. No implementation satisfies both. Refusal is correct: a sparse array has
+//   NO elements, so emitting [null,null] would INVENT two nulls that were never there, and '[,,]' is
+//   not valid JSON at all. This row read as the weaker earlier ask, written before refusal existed.
+//
+// Retired rather than deleted: a probe row that was ruled on is evidence, and silently dropping it
+// would erase the adjudication along with the row.
+probe('CANON-object-prototype-refused-RETIRED-R20', () => 'retired', 'retired')
+probe('CANON-sparse-array-valid-json-RETIRED-R20', () => 'retired', 'retired')
 
 const source_url = 'https://example.test/prototype'
 const excerpt = 'prototype key test'

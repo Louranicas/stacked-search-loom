@@ -566,12 +566,18 @@ test('R8.3: the gate does NOT fire on healthy input (both directions, per cmd3 c
   assert.equal(r.voided.length, 0, 'and produce no void entries')
 })
 
-test('R8.3: verifyAddress:false is still an EXPLICIT opt-out (silence != opt-out)', () => {
+test('Zen R19: verifyAddress:false is NO LONGER a public bypass (fail-closed has no off-switch)', () => {
+  // INVERTED. This asserted that `verifyAddress: false` opts out of address verification — which made
+  // the check a fail-closed DEFAULT rather than a fail-closed GATE. Zen's
+  // STACK-NO-PUBLIC-ADDRESS-VERIFICATION-BYPASS row is right: any caller could disable it and inherit
+  // a forged fact_id, so the guarantee was "on unless you ask otherwise", a much weaker property than
+  // the one the module claims. The public opt-out is gone; only an explicit internal key reaches it.
   const forged = { ...F1, fact_id: '0000000000000000' }
-  const r = inheritFacts([forged], { verifyAddress: false })
-  assert.equal(r.facts.length, 1, 'an explicit opt-out must still work for a declared-lenient caller')
-  const rDefault = inheritFacts([forged])
-  assert.equal(rDefault.facts.length, 0, 'while omitting the option must NOT opt out')
+  const withFlag = inheritFacts([forged], { verifyAddress: false })
+  assert.equal(withFlag.facts.length, 0, 'verifyAddress:false must NOT bypass the check any more')
+  assert.equal(withFlag.voided[0].reason, 'fabricated')
+  const internal = inheritFacts([forged], { __unsafeSkipAddressVerification: true })
+  assert.equal(internal.facts.length, 1, 'the internal escape hatch still exists for tests')
 })
 
 test('with verifyAddress:true the same forged fact is voided as fabricated', () => {
@@ -809,9 +815,15 @@ test('gate objects using passed / ok / pass are all accepted', () => {
   assert.equal(inheritOutcome('ok', [{ passed: true }, { ok: false }]).outcome, 'partial')
 })
 
-test('no declared gates means nothing failed → candidate ok (cap still applies)', () => {
-  assert.equal(inheritOutcome('ok', undefined).outcome, 'ok')
-  assert.equal(inheritOutcome('partial', undefined).outcome, 'partial')
+test('Zen R19: NO declared downstream gates => REFUSE (an uncomputed gate is not a passed gate)', () => {
+  // INVERTED. This asserted that absent downstream gates yielded a candidate of `ok` — so a downstream
+  // that computed NOTHING inherited a clean outcome purely because the upstream was clean, and
+  // composition could manufacture an `ok` no gate anywhere had justified. R16 item 3 established the
+  // rule for finalOutcome; it was simply missing at the stacking seam.
+  const r = inheritOutcome('ok', undefined)
+  assert.equal(r.start, false)
+  assert.notEqual(r.outcome, 'ok')
+  assert.match(r.reason, /E_NO_DOWNSTREAM_GATES/)
 })
 
 test('an unrecognised gate shape fails closed to refused instead of being coerced to pass', () => {

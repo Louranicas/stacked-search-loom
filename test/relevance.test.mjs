@@ -19,8 +19,28 @@ const test = (n, fn) => { try { fn(); passed++ } catch (e) { failed++; failures.
 
 const ID_A = 'a1b2c3d4e5f60718'
 const ID_B = 'deadbeefcafe0123'
-const FACT_A = { fact_id: ID_A, text: 'zellij supports paneid addressed actions', excerpt: 'dump-screen accepts --pane-id' }
-const FACT_B = { fact_id: ID_B, text: 'kubernetes requests do not prove utilization', excerpt: 'requests are not limits' }
+// COMPLETED to the FULL fact contract. These were partial ({fact_id, text, excerpt}) and every claim
+// citing them is now correctly refused by the resolver: Zen's STACK/RELEVANCE-RESOLVED-FACT-FULL-SCHEMA
+// rows established that a judge shown a fact with no source_url, content_sha256 or trust_tier cannot
+// check provenance, so its verdict is unanchored. A test fixture that could not survive the contract it
+// is exercising was never a valid fixture — the same lesson as the receipt fixtures claiming `ok` with
+// no gates.
+const FACT_A = {
+  fact_id: ID_A,
+  text: 'zellij supports paneid addressed actions',
+  source_url: 'https://zellij.dev/documentation/cli-actions',
+  excerpt: 'dump-screen accepts --pane-id',
+  content_sha256: 'a'.repeat(64),
+  trust_tier: 'primary',
+}
+const FACT_B = {
+  fact_id: ID_B,
+  text: 'kubernetes requests do not prove utilization',
+  source_url: 'https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/',
+  excerpt: 'requests are not limits',
+  content_sha256: 'b'.repeat(64),
+  trust_tier: 'primary',
+}
 // a resolver over a real ledger: ids that exist resolve, others do not
 const LEDGER = new Map([[ID_A, FACT_A], [ID_B, FACT_B]])
 const resolve = (ids) => {
