@@ -1,0 +1,6 @@
+{
+  "url": "http://127.0.0.1:1/runs",
+  "result": "unreachable:ECONNREFUSED",
+  "recorded_at": "2026-07-26T11:00:00.000Z",
+  "note": "VOLATILE sidecar — the ledger records, it never grades. This value cannot affect outcome or core_sha256."
+}

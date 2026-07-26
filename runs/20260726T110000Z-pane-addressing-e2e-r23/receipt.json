@@ -14,17 +14,17 @@
       "synthesize": "ok",
       "adversary": "ok"
     },
-    "evidence_sha256": "290b3ab516b6a76fb54b808b7751d11152d0a2f49a9e4a20670c8b474e5ee740",
+    "evidence_sha256": "d3bfc3695e7e7562786c9f12aa01c637fb6bf5743262bb5924326b223ffb7298",
     "fact_ids": [
-      "0c6425419db7726f",
-      "e1a2a5fbc5deb467"
+      "1f04555a94a1d4ea",
+      "acac7e04965f3b13"
     ],
     "void_count": 0,
     "gate_detail": {},
     "negative_control": {
       "planted": "pane id writes are proven safe",
       "planted_fact_ids": [
-        "0c6425419db7726f"
+        "1f04555a94a1d4ea"
       ],
       "rejected": false,
       "rejected_by": "resolver",
@@ -45,11 +45,11 @@
     "outcome_reason": "ok: every ok-blocking gate empty"
   },
   "envelope": {
-    "run_id": "20260726T104500Z-pane-addressing-e2e",
-    "started_at": "2026-07-26T10:45:00.000Z",
-    "finished_at": "2026-07-26T10:45:00.000Z",
+    "run_id": "20260726T110000Z-pane-addressing-e2e-r23",
+    "started_at": "2026-07-26T11:00:00.000Z",
+    "finished_at": "2026-07-26T11:00:00.000Z",
     "offline": true,
     "judge_requests": 9
   },
-  "core_sha256": "16c251afebd1cc4f9ecc5b113987167c120dc7c77010dcb83b0431a295fe5ae5"
+  "core_sha256": "1f58683bb46aa1292e66d206c9fa5708a0c97ed1f51b0a6c55e1514ced06aaba"
 }

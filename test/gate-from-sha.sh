@@ -38,7 +38,7 @@ done
 # declared here and still BLOCKS THE MERGE. It is reported separately so a real regression in a
 # normal suite can never hide inside an expected-RED line — and so "expected-RED" can never quietly
 # become a place to park failures. The count of open defects is printed every run.
-EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs"
+EXPECTED_RED="adverse.test.mjs adverse-relevance.test.mjs adverse-root.test.mjs adverse-receipt.test.mjs adverse-stack.test.mjs adverse-relbound.test.mjs adverse-wiring.test.mjs adverse-voidq.test.mjs adverse-laundering.test.mjs adverse-binding.test.mjs adverse-ledger.test.mjs"
 
 total=0; failed=0; suites=0; expected_red=0; red_detail=""
 for f in "$WORK"/test/*.test.mjs "$WORK"/test/ac.mjs; do

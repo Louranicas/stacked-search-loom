@@ -25,9 +25,15 @@ const atest = async (n, fn) => { try { await fn(); passed++ } catch (e) { failed
 const U1 = 'https://zellij.dev/docs/cli'
 const U2 = 'https://k8s.io/docs/requests'
 const U3 = 'https://dead.example/gone'
+// HONEST FIXTURES (R23). These declared a fake content_sha256 and bodies that did not contain their
+// excerpts. Both are now refused: the runner computes the hash from the BODY and verifies the excerpt is
+// actually present before minting. A fixture that could not survive the checks it exercises was never a
+// fixture — the same lesson as the receipt fixtures claiming ok with no gates, and my partial relevance
+// facts. content_sha256 is OMITTED so the runner computes it, which is also what the mint contract tells
+// CMD3 to do for maximum reproducibility.
 const FIX = {
-  [U1]: { body: 'dump-screen accepts --pane-id', content_sha256: 'a'.repeat(64) },
-  [U2]: { body: 'requests are not limits', content_sha256: 'b'.repeat(64) },
+  [U1]: { body: 'zellij action dump-screen accepts --pane-id terminal_N for focus-free dispatch' },
+  [U2]: { body: 'kubernetes requests are used for scheduling; requests are not limits at runtime' },
 }
 const PANEL = () => [FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap, FIXTURE_JUDGES.tokenOverlap]
 const SUPPORTIVE = () => [FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport, FIXTURE_JUDGES.alwaysSupport]
@@ -56,8 +62,30 @@ await atest('A01 a mission runs end to end and returns ok', async () => {
   base = await runMission(mission())
   assert.equal(base.ok, true)
 })
-test('A02 the run directory contains all four artifacts', () => {
-  assert.deepEqual(readdirSync(base.dir).sort(), ['facts.jsonl', 'judge-requests.json', 'receipt.json', 'void.jsonl'])
+test('A02 the run directory contains exactly the expected artifacts', () => {
+  // Was "all four". R23(d) added a ledger-result.json sidecar, which is present whenever a ledgerUrl was
+  // supplied and absent when it was not — so the set is conditional and the assertion says which.
+  // Asserting a deep-equal SET (rather than "contains") is deliberate: an unexpected extra file in a run
+  // directory is exactly what readRunDir/canStack would later have to interpret.
+  const files = readdirSync(base.dir).sort()
+  assert.deepEqual(files, ['facts.jsonl', 'judge-requests.json', 'receipt.json', 'void.jsonl'],
+    'with no ledgerUrl there must be NO ledger sidecar — absent is not the same as unreachable')
+})
+
+await atest('A02b with a ledgerUrl the run directory ALSO carries the ledger sidecar', async () => {
+  const r = await runMission(mission({ runId: 'A02b', ledgerUrl: 'http://127.0.0.1:1/runs' }))
+  assert.deepEqual(readdirSync(r.dir).sort(),
+    ['facts.jsonl', 'judge-requests.json', 'ledger-result.json', 'receipt.json', 'void.jsonl'])
+  const rec = JSON.parse(readFileSync(join(r.dir, 'ledger-result.json'), 'utf8'))
+  assert.equal(rec.ledger, r.ledger, 'the sidecar must record the ledger result VERBATIM')
+  assert.match(rec.ledger, /unreachable/)
+})
+
+await atest('A02c the ledger sidecar cannot affect the outcome or the core hash', async () => {
+  const withL = await runMission(mission({ runId: 'A02c1', ledgerUrl: 'http://127.0.0.1:1/runs' }))
+  const without = await runMission(mission({ runId: 'A02c2' }))
+  assert.equal(withL.outcome, without.outcome)
+  assert.equal(withL.core_sha256, without.core_sha256, 'a volatile sidecar must not move the hashed core')
 })
 test('A03 no .tmp sibling survives a successful run (atomic rename, risk 5)', () => {
   const parent = base.dir.slice(0, base.dir.lastIndexOf('/'))
@@ -130,10 +158,12 @@ await atest('C02 AC-5 they also share core_sha256 (volatile envelope excluded)',
 await atest('C03 AC-5 NEGATIVE CONTROL: changing an excerpt DOES move evidence_sha256', async () => {
   // Without this the equality above could be satisfied by a hash that ignores content entirely.
   const a = await runMission(mission({ runId: 'C3a' }))
-  const mutated = [{ ...PLAN[0], excerpt: 'dump-screen accepts --pane-id MUTATED' }, PLAN[1]]
+  // The mutated excerpt must ALSO be present in the body, or R23(b) voids it and we would be comparing
+  // a run against a void run rather than isolating the hash change.
+  const mutated = [{ ...PLAN[0], excerpt: 'accepts --pane-id terminal_N' }, PLAN[1]]
   const b = await runMission(mission({
     runId: 'C3b', plan: mutated,
-    fetchImpl: offlineFetch({ ...FIX, [U1]: { ...FIX[U1] } }),
+    fetchImpl: offlineFetch(FIX),
   }))
   assert.notEqual(a.evidence_sha256, b.evidence_sha256)
 })
