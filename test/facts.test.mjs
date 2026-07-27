@@ -38,9 +38,11 @@ import {
   evidenceHash,
   factCore,
   isFactIdShaped,
+  mintFact,
   mintFactId,
   normaliseExcerpt,
   resolveFactIds,
+  validateFact,
 } from '../lib/facts.mjs'
 
 // ---------------------------------------------------------------------------
@@ -1374,6 +1376,79 @@ test('a void entry fact_id that is not hex-shaped is rejected (PATTERNS.FACT_ID 
   const l = createLedger()
   assert.throws(() => l.voidFact('NOT-A-HEX-ID', VOID()), /never minted|must match/)
   assert.equal(l.voidRegister().length, 0)
+})
+
+// ---------------------------------------------------------------------------
+group('GROUP 13 — the published mint contract (mintFact / validateFact) — S1010921 audit close')
+// ---------------------------------------------------------------------------
+// The AUTHORITATIVE MINT CONTRACT was published for peers (SSL2-UB1) and had ZERO coverage: the
+// one helper whose entire purpose is "one rule, one place" was itself unguarded. Per suite
+// discipline every address below is recomputed from the documented formula, never from the module.
+
+test('mintFact mints the documented address: sha256(url + "\\n" + normalised excerpt).slice(0, 16)', () => {
+  const url = 'https://example.test/mint'
+  const raw = '  a   published\tcontract span  '
+  const f = mintFact({ source_url: url, excerpt: raw, text: 'the claim', content_sha256: 'a'.repeat(64) })
+  // independent recompute: NFC compose -> collapse whitespace runs -> trim (the documented rule)
+  const norm = raw.normalize('NFC').replace(/\s+/g, ' ').trim()
+  const want = createHash('sha256').update(`${url}\n${norm}`).digest('hex').slice(0, FACT_ID_LENGTH)
+  assert.equal(f.fact_id, want)
+  assert.equal(f.excerpt, raw, 'the verbatim excerpt is carried; only the ADDRESS normalises')
+})
+
+test('a minted fact satisfies FACT_SCHEMA, validateFact agrees, and the ledger admits it', () => {
+  const f = mintFact({ source_url: U1, excerpt: 'contract span', text: 'claim', content_sha256: 'b'.repeat(64) })
+  const { valid, errors } = validateFact(f)
+  assert.equal(valid, true)
+  assert.deepEqual(errors, [])
+  assert.equal(createLedger().add(f).added, true, 'parity: what the mint door produces, the add door admits')
+})
+
+test('fetched_at is volatile: never in the address, absent when omitted, excluded from the core (AC-5)', () => {
+  const args = { source_url: U1, excerpt: 'volatile span', text: 'claim', content_sha256: 'c'.repeat(64) }
+  const bare = mintFact(args)
+  const dated = mintFact({ ...args, fetched_at: '2026-01-01T00:00:00.000Z' })
+  const redated = mintFact({ ...args, fetched_at: '2026-07-28T00:00:00.000Z' })
+  assert.equal('fetched_at' in bare, false, 'omitted means ABSENT, not undefined-valued')
+  assert.equal(bare.fact_id, dated.fact_id)
+  assert.equal(dated.fact_id, redated.fact_id)
+  assert.notDeepEqual(dated, redated, 'the field itself IS carried when given')
+  assert.deepEqual(factCore(dated), factCore(redated), '...but excluded from the hashed core')
+})
+
+test('trust_tier defaults to primary and an explicit tier is carried verbatim', () => {
+  const f = mintFact({ source_url: U1, excerpt: 'tier span', text: 'claim', content_sha256: 'd'.repeat(64) })
+  assert.equal(f.trust_tier, 'primary')
+  const s = mintFact({ source_url: U1, excerpt: 'tier span', text: 'claim', content_sha256: 'd'.repeat(64), trust_tier: 'secondary' })
+  assert.equal(s.trust_tier, 'secondary')
+})
+
+test('mintFact refuses a fact that cannot pass its own schema (malformed content_sha256)', () => {
+  assert.throws(
+    () => mintFact({ source_url: U1, excerpt: 'refused span', text: 'claim', content_sha256: 'not-a-hash' }),
+    /does not satisfy FACT_SCHEMA/,
+  )
+})
+
+test('PARITY (HD-1 class, 4th door): mintFact refuses an excerpt that normalises to empty', () => {
+  // Pre-fix behaviour (probed 2026-07-28): mintFact MINTED a whitespace-only fact addressing
+  // sha256(url + "\n" + "") — an address for emptiness — which ledger.add then refused. The
+  // published contract must not hand a peer a guaranteed-refusable artifact.
+  assert.throws(
+    () => mintFact({ source_url: U1, excerpt: '   ', text: 'claim', content_sha256: 'e'.repeat(64) }),
+    /normalises to empty/,
+  )
+  assert.throws(
+    () => mintFact({ source_url: U1, excerpt: '', text: 'claim', content_sha256: 'e'.repeat(64) }),
+    /normalises to empty/,
+  )
+})
+
+test('validateFact standalone rejects a forged shape (wrong-length fact_id) with named errors', () => {
+  const good = mintFact({ source_url: U1, excerpt: 'shape span', text: 'claim', content_sha256: 'f'.repeat(64) })
+  const { valid, errors } = validateFact({ ...good, fact_id: 'abc123' })
+  assert.equal(valid, false)
+  assert.ok(errors.length > 0)
 })
 
 // ---------------------------------------------------------------------------

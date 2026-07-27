@@ -82,6 +82,16 @@ vs verification door). HX-1 is the facts budget (read door vs write door). In al
 the one making the trust claim. Worth stating as a standing lens: **when a budget or rule exists, enumerate every
 door that touches the same artifact and check each one — parity is the bug class, not the individual gap.**
 
+### Window 5 (2026-07-28, post-crash CMD1 — export-reachability audit close: `docs/EXPORT_REACHABILITY_S1010921.md`)
+
+| # | Surface | Bug (one line) | File:line | Verified by | Fix commit | Status |
+|---|---|---|---|---|---|---|
+| W5-MINT-PARITY | B | `mintFact` — the **published** mint contract (SSL2-UB1, "one rule, one place") — was a **4th door missing the HD-1 parity rule**: it MINTED a whitespace-only fact addressing `sha256(url+"\n"+"")` (an address for emptiness) that `ledger.add` is guaranteed to refuse. Found because the reachability audit showed the authoritative contract had **zero coverage** | `lib/facts.mjs` `mintFact` (pre-fix) | **By execution both directions**: live probe minted `75c62632e0ca960a` then `ledger.add REFUSED`; test 141 RED pre-fix (`Missing expected exception`) → GREEN post-fix. Full gate **PASS 1281/23**; the gate's map-drift binding first FAILed the undeclared suite growth (135→142) exactly as the W4-GATE-SEAM design intends | `<this commit>` | **FIXED** — guard via SSOT `normaliseExcerpt`, same message class as the ledger door; GROUP 13 (7 tests) now guards the whole contract |
+
+**Raised, not taken:** 4-site consolidation of the "normalises to empty" rule (facts.mjs ×2 · run.mjs:380 · stack.mjs:728) into one shared predicate — own window. **CORRECTION (same window):** an earlier draft claimed `ssl2-verify/` was lost post-crash — FALSE; it lives at `Orchestrator/handshake/receipts/ssl2-verify/` (workspace repo, still uncommitted — Luke's call). Its `w2-fixtures.mjs` imports `mintFactId`, not `mintFact`, so the published contract's zero-external-consumer status stands.
+
+**Verified-clean (do not re-chase):** the other 7 UNUSED-export suspects adjudicated in the audit doc — 1 harness-contract FP (`meta`), 1 documented parity-fix residue (`VOLATILE_FACT_FIELDS` re-export), 5 internally-load-bearing unnecessary exports (incl. `PRODUCTION_REQUIRED_VOTES`, whose silently-defaulted-quorum hypothesis was **refuted** at relevance.mjs:477). Deletions warranted: 0. Instrument re-runnable: `docs/assessment-instruments/export-reachability.mjs`.
+
 ### Window 4 (2026-07-27, deep-dive seat — `start loom v2 deep dive`: capacity/feature exercise, run-and-measure)
 
 | # | Surface | Bug (one line) | File:line | Verified by | Fix commit | Status |
